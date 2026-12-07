@@ -2,6 +2,24 @@
 
 Tauri 2 desktop app for AI image, video, and audio generation. Local ComfyUI workflows plus cloud providers, with a built-in gallery, canvas, and prompt enhancement.
 
+## What it does
+
+The **canvas** is the home screen: an infinite board where images, video, audio and 3D models sit side by side.
+
+- **Prompt bar** — describe what you want at the bottom of the board. Selected images become references, so each edit lands next to its source and the board keeps the chain of how you got there.
+- **Variable grids** — write `[COLOR]` (or any `[NAME]`) in a prompt, list values, and get a labelled grid in a frame.
+- **Compare** — run one prompt on several models side by side.
+- **Tools** — on a selected image: relight, new angles, close-ups, reframe to social sizes, image to video, extend a video, upscale. Save a sequence of tools as a reusable chain. Tools use the edit and video models you choose in the Tools menu.
+- **Agent** — a chat that can see the images you select, edit them, run tools and lay out a whole brief as a board. It asks before generating unless you turn that off.
+- **3D models** — drop a `.glb`, `.gltf`, `.obj`, `.fbx` or `.stl` on a board (or use *Add a 3D model* in the command palette). Every model is seen through the board's fixed isometric camera. Double-click one to orbit it in place, pick a lens and move the light; *Render view* puts a picture of that view beside it as an ordinary image, ready to use as a reference. Files a model points to outside itself are never loaded. To make one, select an image and pick **3D** in the prompt bar: it runs an image-to-3D model on Replicate or FAL and puts the result on the board.
+- **Library** — everything you generate or import, with thumbnails, search, tags, favourites, collections, what each item cost, and the full recipe that made it. Drag items onto any board.
+- **Share** — export a selection, a frame or a whole board as a self-contained web page, a PDF or a PNG.
+- **Command palette** — `Cmd/Ctrl+K` jumps to any board, view, workflow or setting.
+
+The earlier Generate, Gallery, Compare, Iterate, Audio Desk and Prompts views are still in the sidebar, under *More views*.
+
+Cost tracking is exact only where the provider reports it (OpenRouter). For other providers you can enter a price per run in an item's details; those figures are shown as estimates.
+
 ## Stack
 
 - **Desktop shell**: Tauri 2
@@ -44,9 +62,42 @@ npm run tauri:build
 npm run test        # web (vitest)
 npm run test:coverage # web coverage with enforced thresholds
 npm run test:rust   # src-tauri (cargo test)
-npm run test:all    # both
+npm run test:cli    # command line client (node --test)
+npm run test:all    # all three
 npm run check:versions # package/Cargo/Tauri version alignment
 ```
+
+## Command line and MCP
+
+imgimg can act as a [Model Context Protocol](https://modelcontextprotocol.io) server so an AI agent, an editor or a script on the same computer can generate into your library. It is **off by default**. Turn it on under Settings → Connect.
+
+The server offers four tools: `list_models`, `generate`, `get_generation` and `search_library`. Settings → Connect shows the address and access token and has a "Copy configuration" button for MCP clients:
+
+```json
+{
+  "mcpServers": {
+    "imgimg": {
+      "type": "http",
+      "url": "http://127.0.0.1:47821/mcp",
+      "headers": { "Authorization": "Bearer <token from Settings>" }
+    }
+  }
+}
+```
+
+The `imgimg` command in `cli/` uses the same server and needs only Node.js. Once the server is on it finds the address and token by itself:
+
+```bash
+node cli/imgimg.mjs models
+node cli/imgimg.mjs generate "a red bicycle, studio light" -m <model id>   # prints the saved file paths
+node cli/imgimg.mjs generate "make it night" -m <edit model id> --from <generation id>
+node cli/imgimg.mjs library bicycle --limit 5
+node cli/imgimg.mjs --help
+```
+
+Run `npm link` in the repository root to install it as `imgimg`. The app has to be running.
+
+Anything that holds the token can start generations with your provider accounts, which can cost money. See [SECURITY.md](SECURITY.md) for how the server is locked down.
 
 ## Security and Local Data
 
@@ -61,6 +112,7 @@ Generated media stays local unless you send a generation request to a configured
 ```
 src-tauri/    Rust backend (Tauri commands, SQLite, provider clients)
 web/          React + Vite frontend
+cli/          Command line client for the local MCP server (no dependencies)
 workflows/    Bundled generic workflow templates (see below)
 scripts/      Dev helper scripts
 ```
