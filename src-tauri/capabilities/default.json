@@ -17,6 +17,7 @@
     "core:window:allow-is-maximized",
     "window-state:default",
     "dialog:default",
-    "fs:allow-write-text-file"
+    "fs:allow-write-text-file",
+    "fs:allow-write-file"
   ]
 }

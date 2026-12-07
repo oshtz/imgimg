@@ -11,7 +11,7 @@ const DEPRECATED_BUNDLED_WORKFLOW_IDS: &[&str] = &[
     "replicate-grok-imagine-video",
     "replicate-qwen3-tts",
 ];
-pub const LATEST_SCHEMA_VERSION: i64 = 3;
+pub const LATEST_SCHEMA_VERSION: i64 = 4;
 
 /// Add a column to a table if it doesn't already exist. Returns `true` if the
 /// column was added, `false` if it was already present. Real ALTER errors
@@ -467,6 +467,87 @@ pub async fn run_migrations(pool: &SqlitePool, db_path: Option<&Path>) -> AppRes
         "CREATE TABLE IF NOT EXISTS workspace_state (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL,
+            updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        )",
+    )
+    .execute(pool)
+    .await?;
+
+    // ── v4: library metadata (favourites, tags, collections, cost, lineage) ──
+    // Kept in side tables so the generations row shape stays stable.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS generation_meta (
+            generation_id TEXT PRIMARY KEY,
+            favorite INTEGER NOT NULL DEFAULT 0,
+            cost_usd REAL,
+            cost_source TEXT,
+            duration_ms INTEGER,
+            parent_generation_id TEXT,
+            tool_id TEXT,
+            updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        )",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_generation_meta_favorite
+         ON generation_meta(favorite) WHERE favorite = 1",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_generation_meta_parent
+         ON generation_meta(parent_generation_id)",
+    )
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS generation_tags (
+            generation_id TEXT NOT NULL,
+            tag TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+            PRIMARY KEY (generation_id, tag)
+        )",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query("CREATE INDEX IF NOT EXISTS idx_generation_tags_tag ON generation_tags(tag)")
+        .execute(pool)
+        .await?;
+
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS collections (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        )",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS collection_items (
+            collection_id TEXT NOT NULL,
+            generation_id TEXT NOT NULL,
+            added_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+            PRIMARY KEY (collection_id, generation_id)
+        )",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_collection_items_generation
+         ON collection_items(generation_id)",
+    )
+    .execute(pool)
+    .await?;
+
+    // User-maintained price book: providers that do not report spend are
+    // estimated from the price the user records for a model.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS model_prices (
+            model_key TEXT PRIMARY KEY,
+            usd_per_run REAL NOT NULL,
             updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
         )",
     )

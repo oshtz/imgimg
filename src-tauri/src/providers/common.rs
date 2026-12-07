@@ -143,13 +143,20 @@ pub async fn download_asset(
             "HTTP {status} downloading {url}: {body}"
         )));
     }
-    let extension = response
+    let from_header = response
         .headers()
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .map(extension_from_content_type)
         .unwrap_or("bin");
-    let stem = std::path::Path::new(filename)
+    let path = std::path::Path::new(filename);
+    // Storage buckets often send a generic type ("application/octet-stream");
+    // then the extension the caller worked out from the URL is the better guess.
+    let extension = match path.extension().and_then(|value| value.to_str()) {
+        Some(named) if from_header == "bin" && named != "bin" => named,
+        _ => from_header,
+    };
+    let stem = path
         .file_stem()
         .and_then(|value| value.to_str())
         .unwrap_or("asset");
@@ -207,7 +214,79 @@ pub fn infer_content_type(ext: &str) -> &'static str {
         "mp3" => "audio/mpeg",
         "wav" => "audio/wav",
         "ogg" => "audio/ogg",
+        "glb" => "model/gltf-binary",
+        "gltf" => "model/gltf+json",
+        "obj" => "model/obj",
+        "stl" => "model/stl",
+        "fbx" => "application/vnd.autodesk.fbx",
         _ => "application/octet-stream",
+    }
+}
+
+/// File types the canvas can show as a 3D model.
+pub const MESH_EXTENSIONS: &[&str] = &["glb", "gltf", "obj", "fbx", "stl"];
+
+/// Asset type stored for 3D model output.
+pub const MESH_ASSET_TYPE: &str = "mesh";
+
+/// Lower-cased extension of a URL's path, ignoring query and fragment.
+pub fn url_extension(url: &str) -> Option<String> {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let (stem, ext) = name.rsplit_once('.')?;
+    if stem.is_empty() || ext.is_empty() {
+        return None;
+    }
+    Some(ext.to_ascii_lowercase())
+}
+
+/// Every http(s) URL in a provider's output, in document order.
+fn collect_output_urls(value: &serde_json::Value, out: &mut Vec<String>) {
+    match value {
+        serde_json::Value::String(text) => {
+            if text.starts_with("https://") || text.starts_with("http://") {
+                out.push(text.clone());
+            }
+        }
+        serde_json::Value::Array(items) => {
+            items.iter().for_each(|item| collect_output_urls(item, out))
+        }
+        serde_json::Value::Object(map) => {
+            map.values().for_each(|item| collect_output_urls(item, out))
+        }
+        _ => {}
+    }
+}
+
+/// The file to keep from a provider's output. Outputs can be one URL, a list,
+/// or an object holding several files (a 3D model often comes with preview
+/// videos and point clouds): take the first URL with one of the `preferred`
+/// extensions, otherwise the first URL there is.
+pub fn pick_output_url(output: &serde_json::Value, preferred: &[&str]) -> Option<String> {
+    let mut urls = Vec::new();
+    collect_output_urls(output, &mut urls);
+    urls.iter()
+        .find(|url| url_extension(url).is_some_and(|ext| preferred.contains(&ext.as_str())))
+        .or_else(|| urls.first())
+        .cloned()
+}
+
+/// Extensions to prefer when picking the output file for an asset type.
+pub fn preferred_output_extensions(asset_type: &str) -> &'static [&'static str] {
+    if asset_type == MESH_ASSET_TYPE {
+        MESH_EXTENSIONS
+    } else {
+        &[]
+    }
+}
+
+/// File extension for a provider output URL. Unknown or missing extensions
+/// fall back to what the asset type almost always is (3D providers send glb).
+pub fn output_extension(url: &str, asset_type: &str) -> String {
+    let content_type = infer_content_type(url_extension(url).as_deref().unwrap_or(""));
+    match extension_from_content_type(content_type) {
+        "bin" if asset_type == MESH_ASSET_TYPE => "glb".to_string(),
+        ext => ext.to_string(),
     }
 }
 
@@ -229,6 +308,11 @@ pub fn extension_from_content_type(content_type: &str) -> &'static str {
         "audio/mpeg" => "mp3",
         "audio/wav" => "wav",
         "audio/ogg" => "ogg",
+        "model/gltf-binary" => "glb",
+        "model/gltf+json" => "gltf",
+        "model/obj" => "obj",
+        "model/stl" | "model/x.stl-binary" | "model/x.stl-ascii" | "application/sla" => "stl",
+        "application/vnd.autodesk.fbx" => "fbx",
         _ => "bin",
     }
 }
@@ -327,4 +411,88 @@ pub fn timestamp_suffix() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_millis() as u64
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn url_extension_ignores_query_and_needs_a_name() {
+        assert_eq!(
+            url_extension("https://x.test/a/model.GLB?sig=1").as_deref(),
+            Some("glb")
+        );
+        assert_eq!(
+            url_extension("https://x.test/a/model.glb#frag").as_deref(),
+            Some("glb")
+        );
+        assert_eq!(url_extension("https://x.test/a/file"), None);
+        assert_eq!(url_extension("https://x.test/a/.hidden"), None);
+    }
+
+    #[test]
+    fn picks_the_mesh_out_of_an_output_with_several_files() {
+        let output = json!({
+            "color_video": "https://r.test/preview.mp4",
+            "gaussian_ply": "https://r.test/points.ply",
+            "model_file": "https://r.test/model.glb",
+            "seed": 4
+        });
+        assert_eq!(
+            pick_output_url(&output, MESH_EXTENSIONS).as_deref(),
+            Some("https://r.test/model.glb")
+        );
+        // Without a preference the first file wins, as before.
+        assert_eq!(
+            pick_output_url(&output, &[]).as_deref(),
+            Some("https://r.test/preview.mp4")
+        );
+    }
+
+    #[test]
+    fn picks_from_strings_lists_and_nested_file_objects() {
+        assert_eq!(
+            pick_output_url(&json!("https://r.test/a.png"), &[]).as_deref(),
+            Some("https://r.test/a.png")
+        );
+        assert_eq!(
+            pick_output_url(
+                &json!(["https://r.test/a.png", "https://r.test/b.png"]),
+                &[]
+            )
+            .as_deref(),
+            Some("https://r.test/a.png")
+        );
+        let fal = json!({ "model_mesh": { "url": "https://f.test/m.glb", "file_name": "m.glb" }, "seed": 1 });
+        assert_eq!(
+            pick_output_url(&fal, MESH_EXTENSIONS).as_deref(),
+            Some("https://f.test/m.glb")
+        );
+        assert_eq!(
+            pick_output_url(&json!({ "seed": 1, "note": "done" }), &[]),
+            None
+        );
+    }
+
+    #[test]
+    fn mesh_output_gets_a_mesh_extension() {
+        assert_eq!(
+            output_extension("https://f.test/m.glb", MESH_ASSET_TYPE),
+            "glb"
+        );
+        assert_eq!(
+            output_extension("https://f.test/m.stl", MESH_ASSET_TYPE),
+            "stl"
+        );
+        assert_eq!(
+            output_extension("https://f.test/download", MESH_ASSET_TYPE),
+            "glb"
+        );
+        assert_eq!(output_extension("https://f.test/download", "image"), "bin");
+        assert_eq!(output_extension("https://f.test/a.png", "image"), "png");
+        assert_eq!(extension_from_content_type("model/gltf-binary"), "glb");
+        assert_eq!(preferred_output_extensions("image"), &[] as &[&str]);
+    }
 }

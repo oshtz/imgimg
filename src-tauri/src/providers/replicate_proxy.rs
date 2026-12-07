@@ -149,6 +149,7 @@ impl ReplicateProxy {
         input: &serde_json::Value,
         model: &str,
         file_input_keys: &[&str],
+        preferred: &[&str],
     ) -> AppResult<(String, String)> {
         let token = self.get_api_token().await?;
 
@@ -197,23 +198,13 @@ impl ReplicateProxy {
         let result = self.poll_prediction(&prediction_id, &token).await?;
 
         // Extract output URL
-        let output = &result["output"];
-        let output_url = if let Some(s) = output.as_str() {
-            s.to_string()
-        } else if let Some(arr) = output.as_array() {
-            arr.first()
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string()
-        } else {
-            return Err(AppError::ProviderError(
-                "No output URL in prediction result".into(),
-            ));
-        };
+        // One URL, a list of them, or an object of named files (3D models
+        // come with preview videos): keep the kind the workflow makes.
+        let output_url = crate::providers::common::pick_output_url(&result["output"], preferred)
+            .ok_or_else(|| AppError::ProviderError("No output URL in prediction result".into()))?;
 
-        // Infer content type from URL extension
-        let ext = output_url.rsplit('.').next().unwrap_or("png");
-        let content_type = crate::providers::common::infer_content_type(ext).to_string();
+        let ext = crate::providers::common::url_extension(&output_url).unwrap_or_default();
+        let content_type = crate::providers::common::infer_content_type(&ext).to_string();
 
         Ok((output_url, content_type))
     }
@@ -247,7 +238,10 @@ impl ReplicateProxy {
         file_input_keys: &[&str],
         filename_prefix: Option<&str>,
     ) -> AppResult<Asset> {
-        let (output_url, content_type) = self.run_prediction(input, model, file_input_keys).await?;
+        let preferred = crate::providers::common::preferred_output_extensions(asset_type);
+        let (output_url, _content_type) = self
+            .run_prediction(input, model, file_input_keys, preferred)
+            .await?;
 
         if output_url.is_empty() {
             return Err(AppError::ProviderError(
@@ -255,7 +249,7 @@ impl ReplicateProxy {
             ));
         }
 
-        let ext = extension_from_content_type(&content_type);
+        let ext = crate::providers::common::output_extension(&output_url, asset_type);
         let filename = format!(
             "{}_{}.{}",
             filename_prefix.unwrap_or("image"),

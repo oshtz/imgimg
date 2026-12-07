@@ -6,6 +6,7 @@ use crate::db::models::{
     Asset, AssetRow, GalleryCursor, GalleryListResult, Generation, GenerationRow,
 };
 use crate::error::{AppError, AppResult};
+use crate::stores::library_store;
 use crate::utils::time::now_iso;
 
 const RECENT_GENERATION_LIMIT: i64 = 500;
@@ -80,7 +81,10 @@ pub async fn get(pool: &SqlitePool, id: &str) -> AppResult<Option<Generation>> {
     match row {
         Some(gen_row) => {
             let assets = get_active_assets(pool, &gen_row.id).await?;
-            Ok(Some(gen_row.into_generation(assets)))
+            let mut generations = [gen_row.into_generation(assets)];
+            library_store::hydrate(pool, &mut generations).await?;
+            let [generation] = generations;
+            Ok(Some(generation))
         }
         None => Ok(None),
     }
@@ -348,6 +352,7 @@ pub async fn delete(pool: &SqlitePool, id: &str) -> AppResult<()> {
         .bind(id)
         .execute(pool)
         .await?;
+    library_store::delete_for_generation(pool, id).await?;
     Ok(())
 }
 
@@ -479,13 +484,15 @@ async fn hydrate_generations(
             .push(asset);
     }
 
-    Ok(rows
+    let mut generations: Vec<Generation> = rows
         .into_iter()
         .map(|row| {
             let assets = assets_by_generation.remove(&row.id).unwrap_or_default();
             row.into_generation(assets)
         })
-        .collect())
+        .collect();
+    library_store::hydrate(pool, &mut generations).await?;
+    Ok(generations)
 }
 
 #[derive(sqlx::FromRow)]
@@ -532,11 +539,40 @@ impl GalleryGenerationRow {
     }
 }
 
+/// Library-level gallery filters, applied on top of workflow/model/search.
+#[derive(Debug, Clone, Default)]
+pub struct GalleryLibraryFilter {
+    pub favorites_only: bool,
+    pub tag: Option<String>,
+    pub collection_id: Option<String>,
+}
+
 pub async fn list_gallery_simple(
     pool: &SqlitePool,
     workflow_id: Option<&str>,
     model_id: Option<&str>,
     query: Option<&str>,
+    limit: i64,
+    cursor: Option<&GalleryCursor>,
+) -> AppResult<GalleryListResult> {
+    list_gallery_filtered(
+        pool,
+        workflow_id,
+        model_id,
+        query,
+        &GalleryLibraryFilter::default(),
+        limit,
+        cursor,
+    )
+    .await
+}
+
+pub async fn list_gallery_filtered(
+    pool: &SqlitePool,
+    workflow_id: Option<&str>,
+    model_id: Option<&str>,
+    query: Option<&str>,
+    library: &GalleryLibraryFilter,
     limit: i64,
     cursor: Option<&GalleryCursor>,
 ) -> AppResult<GalleryListResult> {
@@ -561,6 +597,35 @@ pub async fn list_gallery_simple(
     }
     if let Some(model_id) = model_id {
         builder.push(" AND g.model_id = ").push_bind(model_id);
+    }
+    if library.favorites_only {
+        builder.push(
+            " AND EXISTS (SELECT 1 FROM generation_meta gm
+               WHERE gm.generation_id = g.id AND gm.favorite = 1)",
+        );
+    }
+    if let Some(tag) = library
+        .tag
+        .as_deref()
+        .map(str::trim)
+        .filter(|tag| !tag.is_empty())
+    {
+        builder
+            .push(
+                " AND EXISTS (SELECT 1 FROM generation_tags gt
+                   WHERE gt.generation_id = g.id AND gt.tag = ",
+            )
+            .push_bind(tag.to_lowercase())
+            .push(")");
+    }
+    if let Some(collection_id) = library.collection_id.as_deref().filter(|id| !id.is_empty()) {
+        builder
+            .push(
+                " AND EXISTS (SELECT 1 FROM collection_items ci
+                   WHERE ci.generation_id = g.id AND ci.collection_id = ",
+            )
+            .push_bind(collection_id.to_string())
+            .push(")");
     }
     if let Some(cursor) = cursor {
         if search_query.is_some() {
@@ -640,13 +705,14 @@ pub async fn list_gallery_simple(
                 .push(asset);
         }
     }
-    let items = rows
+    let mut items: Vec<Generation> = rows
         .into_iter()
         .map(|row| {
             let assets = assets_by_generation.remove(&row.id).unwrap_or_default();
             row.into_generation_row().into_generation(assets)
         })
         .collect();
+    library_store::hydrate(pool, &mut items).await?;
 
     Ok(GalleryListResult { items, next_cursor })
 }
@@ -687,6 +753,7 @@ mod tests {
             height: None,
             image_input_url: None,
             workflow_params: None,
+            library: Default::default(),
         }
     }
 

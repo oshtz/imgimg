@@ -22,20 +22,23 @@ pub struct DiscoveredModel {
     pub provider: String,
 }
 
-/// Search Replicate image generation models.
-///
-/// Uses the `text-to-image` collection for curated image models,
-/// then filters client-side by query.
+/// Search Replicate models in one curated collection (e.g. `official`,
+/// `3d-models`), filtered client-side by query.
 pub async fn search_replicate_models(
     client: &reqwest::Client,
     api_key: &str,
+    collection: &str,
     query: Option<&str>,
     limit: Option<usize>,
     _cursor: Option<&str>,
 ) -> AppResult<(Vec<DiscoveredModel>, Option<String>)> {
     let limit = limit.unwrap_or(25).min(100);
 
-    let url = format!("{}/collections/official", REPLICATE_BASE);
+    let url = format!(
+        "{}/collections/{}",
+        REPLICATE_BASE,
+        urlencoding::encode(collection)
+    );
 
     let data: serde_json::Value =
         get_json(client, &url, Some(bearer_headers(api_key)?), 10_000).await?;

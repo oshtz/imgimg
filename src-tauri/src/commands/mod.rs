@@ -7,6 +7,8 @@ pub mod enhancer_presets;
 pub mod gallery;
 pub mod generations;
 pub mod health;
+pub mod library;
+pub mod mcp;
 pub mod models;
 pub mod presets;
 pub mod prompts;

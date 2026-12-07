@@ -39,6 +39,14 @@ fn is_image_only_model(model: &str) -> bool {
         || m.contains("midjourney")
 }
 
+/// The cost OpenRouter reported for a completion, in USD. OpenRouter bills in
+/// credits that are denominated in US dollars.
+pub(crate) fn reported_cost_usd(response: &serde_json::Value) -> Option<f64> {
+    response["usage"]["cost"]
+        .as_f64()
+        .filter(|cost| cost.is_finite() && *cost >= 0.0)
+}
+
 /// Generate a single image via OpenRouter and store it.
 pub(crate) async fn generate_single_image(
     client: &reqwest::Client,
@@ -55,6 +63,7 @@ pub(crate) async fn generate_single_image(
     generation_id: &str,
     item_index: Option<i64>,
     filename: &str,
+    db: &sqlx::SqlitePool,
 ) -> AppResult<Asset> {
     let url = format!("{}/chat/completions", config.openrouter_base_url);
 
@@ -122,6 +131,9 @@ pub(crate) async fn generate_single_image(
         "model": model,
         "messages": messages,
         "modalities": modalities,
+        // Ask OpenRouter to report what this request cost so the library can
+        // show real spend instead of an estimate.
+        "usage": { "include": true },
     });
 
     if is_gemini {
@@ -181,6 +193,14 @@ pub(crate) async fn generate_single_image(
     }
 
     let data: serde_json::Value = resp.json().await?;
+
+    if let Some(cost) = reported_cost_usd(&data) {
+        if let Err(error) =
+            crate::stores::library_store::add_provider_cost(db, generation_id, cost).await
+        {
+            log::warn!("Could not record OpenRouter cost for {generation_id}: {error}");
+        }
+    }
 
     // Debug: log response structure to diagnose missing images
     if let Some(choices) = data["choices"].as_array() {
@@ -403,6 +423,30 @@ fn aspect_ratio_prefix(ar: &str) -> &'static str {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    // ── reported_cost_usd ──
+
+    #[test]
+    fn reported_cost_reads_usage_cost_and_rejects_bad_values() {
+        assert_eq!(
+            reported_cost_usd(&json!({ "usage": { "cost": 0.039 } })),
+            Some(0.039)
+        );
+        assert_eq!(
+            reported_cost_usd(&json!({ "usage": { "cost": 0 } })),
+            Some(0.0)
+        );
+        assert_eq!(
+            reported_cost_usd(&json!({ "usage": { "cost": -1.0 } })),
+            None
+        );
+        assert_eq!(
+            reported_cost_usd(&json!({ "usage": { "cost": "0.1" } })),
+            None
+        );
+        assert_eq!(reported_cost_usd(&json!({ "usage": {} })), None);
+        assert_eq!(reported_cost_usd(&json!({})), None);
+    }
 
     // ── looks_like_base64 ──
 

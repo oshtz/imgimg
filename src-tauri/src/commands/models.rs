@@ -61,6 +61,23 @@ pub async fn update_lora_settings(
     Ok(())
 }
 
+/// Replicate collection to list models from for an output kind.
+fn replicate_collection(asset_type: Option<&str>) -> &'static str {
+    match asset_type {
+        Some("mesh") => "3d-models",
+        _ => "official",
+    }
+}
+
+/// fal.ai category to search for an output kind. 3D models are made from an
+/// image, so the image-to-3D catalogue is the one the prompt bar can drive.
+fn fal_category(asset_type: Option<&str>) -> &'static str {
+    match asset_type {
+        Some("mesh") => "image-to-3d",
+        _ => "text-to-image",
+    }
+}
+
 #[tauri::command]
 pub async fn search_provider_models(
     state: State<'_, AppState>,
@@ -68,7 +85,9 @@ pub async fn search_provider_models(
     query: Option<String>,
     limit: Option<usize>,
     cursor: Option<String>,
+    asset_type: Option<String>,
 ) -> AppResult<serde_json::Value> {
+    let asset_type = asset_type.as_deref();
     match provider.as_str() {
         "replicate" => {
             let token = crate::stores::admin_settings::get_replicate_api_key(&state.db)
@@ -79,6 +98,7 @@ pub async fn search_provider_models(
             let (models, next) = model_discovery::search_replicate_models(
                 &state.http_client,
                 &token,
+                replicate_collection(asset_type),
                 query.as_deref(),
                 limit,
                 cursor.as_deref(),
@@ -96,7 +116,7 @@ pub async fn search_provider_models(
                 &state.http_client,
                 &key,
                 query.as_deref(),
-                Some("text-to-image"),
+                Some(fal_category(asset_type)),
                 limit,
             )
             .await?;
@@ -185,4 +205,19 @@ pub async fn get_fal_model_parameters(
         .await?
         .ok_or_else(|| crate::error::AppError::Config("fal.ai API key not configured".into()))?;
     model_discovery::get_fal_model_parameters(&state.http_client, &key, &endpoint_id).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn three_d_searches_the_3d_catalogues_and_the_rest_stay_as_they_were() {
+        assert_eq!(replicate_collection(Some("mesh")), "3d-models");
+        assert_eq!(replicate_collection(Some("image")), "official");
+        assert_eq!(replicate_collection(None), "official");
+        assert_eq!(fal_category(Some("mesh")), "image-to-3d");
+        assert_eq!(fal_category(Some("video")), "text-to-image");
+        assert_eq!(fal_category(None), "text-to-image");
+    }
 }

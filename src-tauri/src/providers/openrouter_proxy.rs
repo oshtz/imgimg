@@ -118,6 +118,7 @@ impl OpenRouterProxy {
                 let image = params.image.clone();
                 let images = params.images.clone();
                 let system_prompt = params.system_prompt.clone();
+                let db = self.db.clone();
 
                 handles.push(tokio::spawn(async move {
                     generate_single_image(
@@ -135,6 +136,7 @@ impl OpenRouterProxy {
                         &gen_id,
                         item_index,
                         &filename,
+                        &db,
                     )
                     .await
                 }));

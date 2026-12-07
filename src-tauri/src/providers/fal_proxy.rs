@@ -9,8 +9,7 @@ use crate::config::AppConfig;
 use crate::db::models::Asset;
 use crate::error::{AppError, AppResult};
 use crate::providers::common::{
-    build_data_url, download_asset, download_bytes, extension_from_content_type, key_headers,
-    timestamp_suffix,
+    build_data_url, download_asset, download_bytes, key_headers, timestamp_suffix,
 };
 use crate::services::storage::LocalStorage;
 
@@ -77,6 +76,7 @@ impl FalProxy {
         endpoint_id: &str,
         file_input_keys: &[&str],
         output_path: Option<&str>,
+        preferred: &[&str],
     ) -> AppResult<(String, String)> {
         let api_key = self.get_api_key().await?;
 
@@ -144,11 +144,19 @@ impl FalProxy {
         }
 
         let output: serde_json::Value = result_resp.json().await?;
-        let output_url = extract_output_url(&output, output_path)
-            .ok_or_else(|| AppError::ProviderError("No output URL in fal response".into()))?;
+        // A path set by the workflow wins. Otherwise images[0].url, and failing
+        // that any file in the result (video, audio and 3D models put theirs
+        // under other keys), preferring the kind the workflow makes.
+        let output_url = match output_path {
+            Some(path) => extract_output_url(&output, Some(path)),
+            None => extract_output_url(&output, None)
+                .filter(|_| preferred.is_empty())
+                .or_else(|| crate::providers::common::pick_output_url(&output, preferred)),
+        }
+        .ok_or_else(|| AppError::ProviderError("No output URL in fal response".into()))?;
 
-        let ext = output_url.rsplit('.').next().unwrap_or("png");
-        let content_type = crate::providers::common::infer_content_type(ext).to_string();
+        let ext = crate::providers::common::url_extension(&output_url).unwrap_or_default();
+        let content_type = crate::providers::common::infer_content_type(&ext).to_string();
 
         Ok((output_url, content_type))
     }
@@ -201,15 +209,16 @@ impl FalProxy {
         output_path: Option<&str>,
         filename_prefix: Option<&str>,
     ) -> AppResult<Asset> {
-        let (output_url, content_type) = self
-            .run_prediction(input, endpoint_id, file_input_keys, output_path)
+        let preferred = crate::providers::common::preferred_output_extensions(asset_type);
+        let (output_url, _content_type) = self
+            .run_prediction(input, endpoint_id, file_input_keys, output_path, preferred)
             .await?;
 
         if output_url.is_empty() {
             return Err(AppError::ProviderError("No output URL from fal.ai".into()));
         }
 
-        let ext = extension_from_content_type(&content_type);
+        let ext = crate::providers::common::output_extension(&output_url, asset_type);
         let filename = format!(
             "{}_{}.{}",
             filename_prefix.unwrap_or("image"),

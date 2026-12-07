@@ -18,6 +18,7 @@ use crate::services::queue::GenerationQueue;
 use crate::services::storage::LocalStorage;
 use crate::stores::admin_settings;
 use crate::stores::generation_store;
+use crate::stores::library_store;
 use crate::stores::preset_settings;
 use crate::utils::ids::new_id;
 use crate::utils::time::now_iso;
@@ -43,6 +44,12 @@ pub struct CreateGenerationInput {
     pub file_input_keys: Option<Vec<String>>,
     pub prompt_field: Option<String>,
     pub preset_id: Option<String>,
+    /// Generation this one was derived from (edit, variation, tool run).
+    #[serde(default)]
+    pub parent_generation_id: Option<String>,
+    /// Named tool that produced this generation (e.g. "relight").
+    #[serde(default)]
+    pub tool_id: Option<String>,
 }
 
 /// Event payload for generation status updates.
@@ -200,9 +207,24 @@ pub async fn dispatch_generation(
                 Some(wp)
             }
         },
+        library: Default::default(),
     };
 
     generation_store::create(&ctx.db, &generation).await?;
+    library_store::set_lineage(
+        &ctx.db,
+        &gen_id,
+        input.parent_generation_id.as_deref(),
+        input.tool_id.as_deref(),
+    )
+    .await?;
+    let cost_model_key = library_store::model_key(&generation);
+    let mut generation = generation;
+    generation.library.parent_generation_id = input
+        .parent_generation_id
+        .clone()
+        .filter(|parent| !parent.trim().is_empty() && parent != &gen_id);
+    generation.library.tool_id = input.tool_id.clone().filter(|tool| !tool.trim().is_empty());
 
     // Unpack workflow_params into InjectParams fields
     let wp = input.workflow_params.as_ref();
@@ -308,6 +330,7 @@ pub async fn dispatch_generation(
             error: None,
             assets: None,
         });
+        let started = std::time::Instant::now();
 
         let result = match engine {
             Engine::ComfyUI => {
@@ -434,6 +457,24 @@ pub async fn dispatch_generation(
                 generation_store::upsert_assets(&ctx_db, &gen_id_clone, &assets)
                     .await
                     .map_err(|e| e.to_string())?;
+                // Spend bookkeeping is best-effort: it must never fail a
+                // generation that actually produced output.
+                let elapsed_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+                if let Err(error) =
+                    library_store::record_duration(&ctx_db, &gen_id_clone, elapsed_ms).await
+                {
+                    log::warn!("Could not record duration for {gen_id_clone}: {error}");
+                }
+                if let Err(error) = library_store::apply_estimate_if_missing(
+                    &ctx_db,
+                    &gen_id_clone,
+                    &cost_model_key,
+                    1,
+                )
+                .await
+                {
+                    log::warn!("Could not estimate cost for {gen_id_clone}: {error}");
+                }
                 let completed = generation_store::finish_job(
                     &ctx_db,
                     &gen_id_clone,
@@ -573,6 +614,21 @@ async fn run_openrouter_job(
             model,
         })
         .await
+}
+
+/// Asset type to store a provider result under. 3D models get their own type
+/// so the canvas and the library show them as models; everything else keeps
+/// the generic "image" type (video and audio are told apart by extension).
+fn output_asset_type(meta: &serde_json::Value) -> &'static str {
+    let mode = meta.get("outputMode").and_then(|v| v.as_str());
+    let default_type = meta.get("defaultAssetType").and_then(|v| v.as_str());
+    if mode == Some("single_mesh")
+        || default_type == Some(crate::providers::common::MESH_ASSET_TYPE)
+    {
+        crate::providers::common::MESH_ASSET_TYPE
+    } else {
+        "image"
+    }
 }
 
 async fn run_replicate_job(
@@ -749,7 +805,7 @@ async fn run_replicate_job(
     let asset = proxy
         .generate_and_save(
             generation_id,
-            "image",
+            output_asset_type(meta),
             None,
             &input,
             replicate_model,
@@ -888,7 +944,7 @@ async fn run_fal_job(
     let asset = proxy
         .generate_and_save(
             generation_id,
-            "image",
+            output_asset_type(meta),
             None,
             &input,
             endpoint,
@@ -1371,6 +1427,28 @@ fn map_aspect_ratio_to_fal_size(value: &str) -> &str {
 
 #[cfg(test)]
 mod fal_size_tests {
+
+    #[test]
+    fn three_d_workflows_store_their_result_as_a_mesh() {
+        use super::output_asset_type;
+        use serde_json::json;
+        assert_eq!(
+            output_asset_type(&json!({ "outputMode": "single_mesh" })),
+            "mesh"
+        );
+        assert_eq!(
+            output_asset_type(&json!({ "defaultAssetType": "mesh" })),
+            "mesh"
+        );
+        assert_eq!(
+            output_asset_type(
+                &json!({ "outputMode": "single_image", "defaultAssetType": "video" })
+            ),
+            "image"
+        );
+        assert_eq!(output_asset_type(&json!({})), "image");
+    }
+
     use super::map_aspect_ratio_to_fal_size;
 
     #[test]

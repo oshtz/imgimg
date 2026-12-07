@@ -16,6 +16,12 @@ pub struct GalleryParams {
     #[serde(default = "default_limit")]
     pub limit: i64,
     pub cursor: Option<String>, // base64-encoded cursor string
+    #[serde(default)]
+    pub favorites_only: bool,
+    #[serde(default)]
+    pub tag: Option<String>,
+    #[serde(default)]
+    pub collection_id: Option<String>,
 }
 
 fn default_limit() -> i64 {
@@ -37,11 +43,17 @@ pub async fn list_gallery(
 ) -> AppResult<GalleryResult> {
     let decoded_cursor = params.cursor.as_deref().and_then(cursor::decode_cursor);
 
-    let result = generation_store::list_gallery_simple(
+    let library = generation_store::GalleryLibraryFilter {
+        favorites_only: params.favorites_only,
+        tag: params.tag.clone(),
+        collection_id: params.collection_id.clone(),
+    };
+    let result = generation_store::list_gallery_filtered(
         &state.db,
         params.workflow_id.as_deref(),
         params.model_id.as_deref(),
         params.query.as_deref(),
+        &library,
         params.limit,
         decoded_cursor.as_ref(),
     )

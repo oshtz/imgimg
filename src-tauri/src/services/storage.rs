@@ -5,6 +5,7 @@ use tokio::io::AsyncWriteExt;
 
 use crate::db::models::Asset;
 use crate::error::{AppError, AppResult};
+use crate::services::thumbnails;
 use crate::utils::ids::new_id;
 use crate::utils::time::now_iso;
 
@@ -41,6 +42,7 @@ impl LocalStorage {
             tokio::fs::create_dir_all(parent).await?;
         }
         self.write_atomic(&file_path, bytes).await?;
+        thumbnails::ensure_for_path(&file_path).await;
 
         Ok(self.build_asset(generation_id, asset_type, item_index, &key))
     }
@@ -66,6 +68,7 @@ impl LocalStorage {
             let _ = tokio::fs::remove_file(&part_path).await;
             return Err(error.into());
         }
+        thumbnails::ensure_for_path(&file_path).await;
 
         Ok(self.build_asset(generation_id, asset_type, item_index, &key))
     }
@@ -118,6 +121,7 @@ impl LocalStorage {
             let _ = tokio::fs::remove_file(&part_path).await;
             return Err(error.into());
         }
+        thumbnails::ensure_for_path(&file_path).await;
 
         Ok(self.build_asset(generation_id, asset_type, item_index, &key))
     }
