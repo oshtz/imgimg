@@ -1638,12 +1638,12 @@ export function PromptCenterpiece(props: {
               <button
                 type="button"
                 className={[
-                  "ml-1 inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-medium",
-                  "bg-zinc-900 text-white hover:bg-black",
-                  "dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white",
+                  "ml-1 inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium",
+                  "bg-zinc-900 text-white hover:bg-zinc-700",
+                  "dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white",
                   "focus:outline-hidden focus:ring-2 focus:ring-zinc-400/40 focus:ring-offset-2",
                   "focus:ring-offset-white dark:focus:ring-offset-black",
-                  "disabled:cursor-not-allowed disabled:opacity-60"
+                  "disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500"
                 ].join(" ")}
                 onClick={() => { pushPromptHistory(props.prompt); props.onGenerate(); }}
                 disabled={!canGenerate}

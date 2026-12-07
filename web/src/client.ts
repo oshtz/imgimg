@@ -189,6 +189,10 @@ export async function createGeneration(
     openrouterModel?: string;
     fileInputKeys?: string[];
     promptField?: string;
+    /** Generation this one is derived from (recorded as lineage). */
+    parentGenerationId?: string;
+    /** Named tool that produced this generation. */
+    toolId?: string;
   }
 ) {
   const gen = await tauri.createGeneration({
@@ -209,6 +213,8 @@ export async function createGeneration(
     fileInputKeys: body.fileInputKeys,
     promptField: body.promptField,
     presetId: body.presetId,
+    parentGenerationId: body.parentGenerationId,
+    toolId: body.toolId,
   });
   return {
     generationId: gen.id,
@@ -227,6 +233,11 @@ export async function getMyGenerations(_apiBaseUrl: ApiBaseUrl) {
   return { generations: gens };
 }
 
+/** Store a dropped or pasted file in the library. Desktop app only. */
+export async function importMedia(_apiBaseUrl: ApiBaseUrl, dataUrl: string, fileName?: string): Promise<Generation> {
+  return tauri.importMedia(dataUrl, fileName);
+}
+
 export async function getGallery(
   _apiBaseUrl: ApiBaseUrl,
   params: {
@@ -236,6 +247,9 @@ export async function getGallery(
     q?: string;
     limit?: number;
     cursor?: string | null;
+    favoritesOnly?: boolean;
+    tag?: string;
+    collectionId?: string;
   }
 ) {
   const result = await tauri.listGallery({
@@ -244,6 +258,9 @@ export async function getGallery(
     query: params.q,
     limit: params.limit,
     cursor: params.cursor ?? undefined,
+    favoritesOnly: params.favoritesOnly || undefined,
+    tag: params.tag || undefined,
+    collectionId: params.collectionId || undefined,
   });
   return { items: result.items, nextCursor: result.nextCursor ?? null };
 }
@@ -575,7 +592,7 @@ export async function searchProviderModels(
   provider: "replicate" | "fal" | "openrouter",
   params: { q?: string; category?: string; collection?: string; assetType?: string; limit?: number; cursor?: string }
 ) {
-  return tauri.searchProviderModels(provider, params.q, params.limit, params.cursor);
+  return tauri.searchProviderModels(provider, params.q, params.limit, params.cursor, params.assetType);
 }
 
 export async function getProviderModelDetail(

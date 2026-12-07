@@ -65,7 +65,7 @@ export const MessageBubble = memo(function MessageBubble({ message, workflows, s
         className={[
           "max-w-[90%] rounded-xl px-3.5 py-2.5",
           isUser
-            ? "bg-zinc-600 text-white"
+            ? "bg-zinc-900 text-white dark:bg-zinc-700 dark:text-zinc-50"
             : isError
               ? "bg-red-50 text-red-800 dark:bg-red-900/20 dark:text-red-300"
               : "bg-zinc-100 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100",

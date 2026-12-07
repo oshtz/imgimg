@@ -3,6 +3,7 @@ import { Group, Rect, Text } from "react-konva";
 import { KonvaLockIcon } from "./KonvaLockIcon";
 import type Konva from "konva";
 import type { CanvasNode, CanvasEditMode, StickyColor } from "./types";
+import { canvasFontFamily } from "../lib/uiFont";
 
 export const STICKY_COLORS: Record<StickyColor, { bg: string; text: string; darkBg: string }> = {
   yellow: { bg: "#f4f4f5", text: "#3f3f46", darkBg: "#d4d4d8" },
@@ -16,6 +17,8 @@ export const STICKY_COLORS: Record<StickyColor, { bg: string; text: string; dark
 const CORNER_RADIUS = 6;
 const PADDING = 16;
 const TITLE_FONT_SIZE = 14;
+/** Shared with the inline editor so text does not jump when editing starts. */
+export const NOTE_TEXT = { padding: PADDING, top: PADDING + 4, fontSize: TITLE_FONT_SIZE, lineHeight: 1.4 };
 const SHADOW_BLUR = 8;
 const SHADOW_OPACITY = 0.15;
 
@@ -147,7 +150,8 @@ export const TextNode = memo(function TextNode({
         height={node.height - PADDING * 2 - 4}
         text={text}
         fontSize={TITLE_FONT_SIZE}
-        fontFamily="Azeret Mono Variable"
+        fontFamily={canvasFontFamily()}
+        lineHeight={NOTE_TEXT.lineHeight}
         fill={colors.text}
         wrap="word"
         ellipsis={true}

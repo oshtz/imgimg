@@ -199,14 +199,14 @@ export function GenerationsSection({ apiBaseUrl }: GenerationsSectionProps) {
       <div className="flex flex-wrap items-center gap-4 rounded-lg border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
         {/* Status filter */}
         <div className="flex items-center gap-2">
-          <label className="text-sm text-zinc-600 dark:text-zinc-400">Status:</label>
+          <label className="text-sm text-zinc-600 dark:text-zinc-400">Status</label>
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value as GenerationStatus | "all")}
             className={[
-              "rounded-lg border px-3 py-2",
+              "h-9 max-w-56 rounded-lg border px-3",
               "border-zinc-300 bg-white text-sm text-zinc-900",
-              "dark:border-zinc-700 dark:bg-black dark:text-zinc-100",
+              "dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100",
               "focus:border-zinc-500/50 focus:outline-hidden focus:ring-1 focus:ring-zinc-500/50"
             ].join(" ")}
           >
@@ -220,14 +220,14 @@ export function GenerationsSection({ apiBaseUrl }: GenerationsSectionProps) {
 
         {/* Workflow filter */}
         <div className="flex items-center gap-2">
-          <label className="text-sm text-zinc-600 dark:text-zinc-400">Workflow:</label>
+          <label className="text-sm text-zinc-600 dark:text-zinc-400">Workflow</label>
           <select
             value={workflowFilter}
             onChange={(e) => setWorkflowFilter(e.target.value)}
             className={[
-              "rounded-lg border px-3 py-2",
+              "h-9 max-w-56 rounded-lg border px-3",
               "border-zinc-300 bg-white text-sm text-zinc-900",
-              "dark:border-zinc-700 dark:bg-black dark:text-zinc-100",
+              "dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100",
               "focus:border-zinc-500/50 focus:outline-hidden focus:ring-1 focus:ring-zinc-500/50"
             ].join(" ")}
           >
@@ -316,7 +316,7 @@ export function GenerationsSection({ apiBaseUrl }: GenerationsSectionProps) {
             return (
               <div
                 key={g.id}
-                className="rounded-xl border border-zinc-200 bg-white p-4 transition-colors hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-zinc-700"
+                className="rounded-lg border border-zinc-200 bg-white p-4 transition-colors hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-zinc-700"
               >
                 <div className="flex gap-4">
                   {/* Thumbnail */}

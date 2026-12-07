@@ -50,6 +50,10 @@ import { useCanvasManager } from "./hooks/useCanvasManager";
 import { useWorkflowManager } from "./hooks/useWorkflowManager";
 import { extractError } from "./utils/extractError";
 import { WelcomeWizard } from "./components/onboarding/WelcomeWizard";
+import { CommandPalette } from "./components/CommandPalette";
+import { buildAppCommands, CANVAS_COMMAND_EVENT, isPaletteShortcut, PALETTE_OPEN_EVENT, parseCommandId, type CanvasCommandDetail, type PaletteCommand } from "./lib/commandPalette";
+import { buildStarterBoard, pickHomeCanvas, STARTER_BOARD_NAME } from "./canvas/starterBoard";
+import { createCanvas as createCanvasRecord, putCanvasLocalState } from "./canvas/canvasStorage";
 import { isOnboardingCompleted, isFirstGenCompleted, setFirstGenCompleted } from "./lib/onboarding";
 import {
   DEFAULT_UI_SCALE,
@@ -135,12 +139,62 @@ export default function App() {
   const {
     canvases,
     activeCanvasId,
+    setActiveCanvasId,
+    refreshCanvasList,
     canvasPreviews,
     handleCanvasCreate,
     handleCanvasDelete,
     handleCanvasRename,
     handleCanvasSelect,
   } = useCanvasManager(apiBaseUrl, storageReady, setActiveView, setSidebarCollapsed);
+
+  // The canvas is home: at launch, reopen the board the user was last on.
+  const homeOpenedRef = useRef(false);
+  useEffect(() => {
+    if (homeOpenedRef.current || canvases.length === 0) return;
+    homeOpenedRef.current = true;
+    const home = pickHomeCanvas(canvases, activeCanvasId);
+    if (!home) return;
+    if (home !== activeCanvasId) setActiveCanvasId(home);
+    setActiveView("canvas");
+  }, [canvases, activeCanvasId, setActiveCanvasId]);
+
+  // A new user's first board explains itself.
+  const createStarterBoard = useCallback(async () => {
+    try {
+      const canvas = await createCanvasRecord(STARTER_BOARD_NAME);
+      await putCanvasLocalState(canvas.id, buildStarterBoard());
+      await refreshCanvasList();
+      homeOpenedRef.current = true;
+      setActiveCanvasId(canvas.id);
+      setActiveView("canvas");
+    } catch (error) {
+      console.error("Could not create the starter board:", error);
+    }
+  }, [refreshCanvasList, setActiveCanvasId]);
+
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  // Where the palette was asked for with a right-click; null when opened from the keyboard.
+  const [paletteAnchor, setPaletteAnchor] = useState<{ x: number; y: number } | null>(null);
+  useEffect(() => {
+    const onOpen = (event: Event) => {
+      setPaletteAnchor((event as CustomEvent<{ x: number; y: number } | null>).detail ?? null);
+      setPaletteOpen(true);
+    };
+    window.addEventListener(PALETTE_OPEN_EVENT, onOpen);
+    return () => window.removeEventListener(PALETTE_OPEN_EVENT, onOpen);
+  }, []);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!isPaletteShortcut(event)) return;
+      event.preventDefault();
+      setPaletteAnchor(null);
+      setPaletteOpen((open) => !open);
+    };
+    // Capture phase: text fields on the canvas stop key events from bubbling.
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, []);
 
   const [skipQueue, setSkipQueue] = usePersistedBoolean("imgimg.skipQueue.v1", false);
   const [theme, setTheme] = usePersistedState<ThemePreference>("imgimg.theme.v1", "dark", {
@@ -590,6 +644,59 @@ export default function App() {
   }, [apiBaseUrl, replicateModelId, selectedWorkflow?.dynamicModel, selectedWorkflow?.engine, setPromptUi, dynamicModelRetry]);
 
   const isCanvasMode = activeView === "canvas" && activeCanvasId != null;
+
+  const paletteCommands = useMemo(
+    () =>
+      buildAppCommands({
+        canvases,
+        activeCanvasId,
+        canvasOpen: isCanvasMode,
+        workflows: workflowsRemote.filter((w) => w.providerAvailable !== false).map((w) => ({ id: w.id, label: w.label })),
+        theme,
+      }),
+    [canvases, activeCanvasId, isCanvasMode, workflowsRemote, theme],
+  );
+
+  const runPaletteCommand = useCallback(
+    (command: PaletteCommand) => {
+      const { kind, arg } = parseCommandId(command.id);
+      const leaveDetail = () => {
+        setActiveGenerationId(null);
+        setDetail(null);
+      };
+      switch (kind) {
+        case "canvas":
+          window.dispatchEvent(new CustomEvent<CanvasCommandDetail>(CANVAS_COMMAND_EVENT, { detail: { id: arg, at: paletteAnchor ?? undefined } }));
+          break;
+        case "board":
+          handleCanvasSelect(arg);
+          break;
+        case "board-new":
+          void handleCanvasCreate();
+          break;
+        case "view":
+          if (arg === "generate") setWorkflow("");
+          setActiveView(arg as typeof activeView);
+          leaveDetail();
+          break;
+        case "workflow":
+          setWorkflow(arg);
+          setActiveView("generate");
+          leaveDetail();
+          setPromptUi((prev) => ({ ...prev, workflowParams: {}, removeItemBackgrounds: false }));
+          break;
+        case "settings":
+          setAdminPanelTab(arg as SettingsTab);
+          setAdminPanelOpen(true);
+          break;
+        case "theme":
+          setTheme(theme === "dark" ? "light" : "dark");
+          break;
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [handleCanvasSelect, handleCanvasCreate, theme, paletteAnchor],
+  );
   const promptIsSidebar = selectedWorkflow !== null && isPromptSidebarPosition(promptPosition);
   const promptPaneStyle = promptIsSidebar
     ? ({ "--prompt-sidebar-width": `${promptSidebarWidth}px` } as CSSProperties)
@@ -1608,6 +1715,7 @@ export default function App() {
                   apiBaseUrl={apiBaseUrl}
                   canvasWorkflowId={workflowsRemote.find((w) => w.ui?.canvasMode)?.id ?? workflowsRemote[0]?.id ?? ""}
                   canvasId={activeCanvasId!}
+                  boardName={canvases.find((c) => c.id === activeCanvasId)?.name}
                   selectedModelId={selectedModelId}
                   models={models}
                   featureWorkflows={featureWorkflows}
@@ -1620,6 +1728,8 @@ export default function App() {
                   pinnedReplicateModels={pinnedReplicateModels}
                   onPinReplicateModel={handlePinReplicateModel}
                   onUnpinReplicateModel={handleUnpinReplicateModel}
+                  savedPrompts={savedPrompts}
+                  onSavedPromptsChange={setSavedPrompts}
                 /></Suspense>
               ) : (
                 <div className={cn(
@@ -1955,8 +2065,13 @@ export default function App() {
           onComplete={() => {
             setShowOnboarding(false);
             void refreshWorkflows();
+            if (canvases.length === 0) void createStarterBoard();
           }}
         />
+      )}
+
+      {paletteOpen && (
+        <CommandPalette commands={paletteCommands} onRun={runPaletteCommand} onClose={() => setPaletteOpen(false)} anchor={paletteAnchor} />
       )}
     </main>
   );

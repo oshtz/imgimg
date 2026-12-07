@@ -1,6 +1,7 @@
 import type { WorkflowSummary } from "../api";
 import { isAspectRatio } from "../workflows";
 import type { CanvasNode } from "./types";
+import { findTool, toolInputForNodeType } from "./tools/catalog";
 
 type ValidationOk<T> = { ok: true; value: T };
 type ValidationError = { ok: false; error: string };
@@ -63,6 +64,18 @@ function stringArray(value: unknown): string[] {
 function existingNodeIds(ids: string[], nodes: CanvasNode[]): string[] {
   const existing = new Set(nodes.map((node) => node.id));
   return ids.filter((id) => existing.has(id));
+}
+
+/** Tools that start a (paid) generation and therefore wait for the user's approval. */
+export const GENERATION_TOOL_NAMES = new Set(["generate_image", "edit_image", "apply_tool", "generate_video"]);
+
+/** Why a node cannot be used as an image input, or null when it can. */
+function imageInputProblem(node: CanvasNode | undefined, id: string): string | null {
+  if (!node) return `node ${id} does not exist`;
+  if (node.loadingStatus) return `node ${id} is still generating — use it in a later step`;
+  if (node.type && node.type !== "image") return `node ${id} is a ${node.type}, not an image`;
+  if (!node.src) return `node ${id} has no image`;
+  return null;
 }
 
 export function buildGenerateImageRequest({
@@ -201,6 +214,60 @@ export function validateCanvasAgentToolArgs(
       const target = stringValue(args.target);
       if (!target || !RESIZE_TARGETS.has(target)) return { ok: false, error: "resize_nodes target is invalid" };
       return { ok: true, value: { node_ids: nodeIds, target } };
+    }
+
+    case "edit_image": {
+      const ids = stringArray(args.node_ids).map((id) => id.trim());
+      if (ids.length === 0) return { ok: false, error: "edit_image requires node_ids" };
+      for (const id of ids) {
+        const problem = imageInputProblem(context.nodes.find((node) => node.id === id), id);
+        if (problem) return { ok: false, error: `edit_image: ${problem}` };
+      }
+      const instruction = stringValue(args.instruction);
+      if (!instruction) return { ok: false, error: "edit_image requires instruction" };
+      const aspectRatio = stringValue(args.aspect_ratio);
+      if (aspectRatio && !isAspectRatio(aspectRatio)) return { ok: false, error: "edit_image aspect_ratio is invalid" };
+      return {
+        ok: true,
+        value: { node_ids: [...new Set(ids)], instruction, ...(aspectRatio ? { aspect_ratio: aspectRatio } : {}) },
+      };
+    }
+
+    case "apply_tool": {
+      const nodeId = stringValue(args.node_id);
+      if (!nodeId) return { ok: false, error: "apply_tool requires node_id" };
+      const toolId = stringValue(args.tool_id);
+      const tool = toolId ? findTool(toolId) : undefined;
+      if (!tool) return { ok: false, error: `apply_tool tool_id is invalid: ${toolId ?? "(missing)"}` };
+      const node = context.nodes.find((candidate) => candidate.id === nodeId);
+      if (!node) return { ok: false, error: `apply_tool: node ${nodeId} does not exist` };
+      if (node.loadingStatus) return { ok: false, error: `apply_tool: node ${nodeId} is still generating — use it in a later step` };
+      if (toolInputForNodeType(node.type) !== tool.input || !node.src) {
+        return { ok: false, error: `apply_tool: ${tool.label} needs ${tool.input === "image" ? "an image" : "a video"} node` };
+      }
+      const known = new Set(tool.variants.map((variant) => variant.id));
+      const variantIds = stringArray(args.variant_ids).map((id) => id.trim()).filter((id) => known.has(id));
+      return { ok: true, value: { node_id: nodeId, tool_id: tool.id, ...(variantIds.length > 0 ? { variant_ids: variantIds } : {}) } };
+    }
+
+    case "generate_video": {
+      const prompt = stringValue(args.prompt);
+      if (!prompt) return { ok: false, error: "generate_video requires prompt" };
+      const referenceId = stringValue(args.reference_node_id);
+      if (referenceId) {
+        const problem = imageInputProblem(context.nodes.find((node) => node.id === referenceId), referenceId);
+        if (problem) return { ok: false, error: `generate_video: ${problem}` };
+      }
+      const aspectRatio = stringValue(args.aspect_ratio);
+      if (aspectRatio && !isAspectRatio(aspectRatio)) return { ok: false, error: "generate_video aspect_ratio is invalid" };
+      return {
+        ok: true,
+        value: {
+          prompt,
+          ...(referenceId ? { reference_node_id: referenceId } : {}),
+          ...(aspectRatio ? { aspect_ratio: aspectRatio } : {}),
+        },
+      };
     }
 
     default:

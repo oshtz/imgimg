@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { TbSearch, TbX, TbChevronDown, TbCheck } from "react-icons/tb";
+import { TbSearch, TbX, TbChevronDown, TbCheck, TbCube } from "react-icons/tb";
 import type { ApiBaseUrl, WorkflowSummary } from "../api";
 import { getGallery } from "../client";
 import type { Asset, Generation, Model } from "../types";
 import type { AssetTypeRegistry } from "../assetTypeRegistry";
 import { useGenerationEvents } from "../useGenerationEvents";
+import { isMeshAsset } from "../canvas/mesh/meshFormats";
 
 type GalleryPanelProps = {
   apiBaseUrl: ApiBaseUrl;
@@ -307,6 +308,11 @@ function GalleryAssetCard(props: {
       {asset.type === "placeholder" || asset.url.length === 0 ? (
         <div className="flex aspect-square w-full items-center justify-center bg-zinc-100 text-xs text-zinc-500 dark:bg-zinc-900 dark:text-zinc-400">
           {g.status === "queued" ? "Queued..." : g.status === "running" ? "Generating..." : "Pending"}
+        </div>
+      ) : isMeshAsset(asset) ? (
+        <div className="flex aspect-square w-full flex-col items-center justify-center gap-2 bg-zinc-100 px-3 text-zinc-500 dark:bg-zinc-900 dark:text-zinc-400">
+          <TbCube className="h-8 w-8" />
+          <span className="line-clamp-2 text-center text-[11px]">{g.prompt || "3D model"}</span>
         </div>
       ) : isAudioAsset(asset) ? (
         <div className="flex aspect-square w-full flex-col items-center justify-center gap-3 bg-zinc-100 px-3 dark:bg-zinc-900">

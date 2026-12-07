@@ -6,6 +6,10 @@ import App from "./App";
 import "@fontsource-variable/azeret-mono";
 import "@fontsource-variable/azeret-mono/wght-italic.css";
 import "./index.css";
+import { applyUiFont, loadUiFont } from "./lib/uiFont";
+
+// Before the first paint, so the interface does not flash in the other font.
+applyUiFont(document.documentElement, loadUiFont(window.localStorage));
 
 function AppErrorFallback({ error, resetErrorBoundary }: { error: unknown; resetErrorBoundary: () => void }) {
   const message = error instanceof Error ? error.message : "An unexpected error occurred.";
@@ -20,7 +24,7 @@ function AppErrorFallback({ error, resetErrorBoundary }: { error: unknown; reset
         <button
           type="button"
           onClick={resetErrorBoundary}
-          className="rounded-lg bg-zinc-600 px-4 py-2 text-sm font-semibold text-white hover:bg-zinc-700"
+          className="rounded-lg bg-zinc-900 hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 px-4 py-2 text-sm font-semibold text-white"
         >
           Try again
         </button>

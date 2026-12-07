@@ -18,15 +18,26 @@ import {
   TbArrowsMaximize,
 } from "react-icons/tb";
 import { useCanvas } from "./CanvasProvider";
+import { useKeepInView } from "./useKeepInView";
 
 type Props = {
   nodeIds: string[];
+  /** Controlled open state, so the right-click menu can open the same popover. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 };
 
-export function AlignDistributeBar({ nodeIds }: Props) {
+export function AlignDistributeBar({ nodeIds, open: controlledOpen, onOpenChange }: Props) {
   const { dispatch } = useCanvas();
-  const [open, setOpen] = useState(false);
+  const [localOpen, setLocalOpen] = useState(false);
+  const open = controlledOpen ?? localOpen;
+  const setOpen = (next: boolean | ((previous: boolean) => boolean)) => {
+    const value = typeof next === "function" ? next(open) : next;
+    setLocalOpen(value);
+    onOpenChange?.(value);
+  };
   const ref = useRef<HTMLDivElement>(null);
+  const keepPanel = useKeepInView<HTMLDivElement>();
 
   useEffect(() => {
     if (!open) return;
@@ -42,20 +53,21 @@ export function AlignDistributeBar({ nodeIds }: Props) {
   if (nodeIds.length < 2) return null;
 
   const btnClass =
-    "rounded p-1.5 text-zinc-600 transition-colors hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-700";
+    "rounded-md p-1.5 text-zinc-600 transition-colors hover:bg-zinc-100 disabled:cursor-not-allowed disabled:text-zinc-300 disabled:hover:bg-transparent dark:text-zinc-300 dark:hover:bg-zinc-700 dark:disabled:text-zinc-600";
 
   return (
     <div ref={ref} className="relative">
       <button
         onClick={() => setOpen((p) => !p)}
-        className="flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-700"
-        title="Align & Distribute"
+        className={`flex items-center justify-center gap-1 rounded-md p-1.5 text-xs font-medium transition-colors ${open ? "bg-zinc-100 text-zinc-900 dark:bg-zinc-700 dark:text-zinc-100" : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-700"}`}
+        title="Align and arrange"
+        aria-expanded={open}
       >
-        <TbAlignIcon size={14} />
+        <TbAlignIcon size={15} />
         Align
       </button>
       {open && (
-        <div className="absolute left-1/2 top-full z-50 mt-1 -translate-x-1/2 rounded-lg border border-zinc-200 bg-white p-2 shadow-lg dark:border-zinc-700 dark:bg-zinc-800">
+        <div ref={keepPanel.ref} style={keepPanel.style} className="absolute left-1/2 top-full z-50 mt-1 -translate-x-1/2 rounded-lg border border-zinc-200 bg-white p-2 shadow-lg dark:border-zinc-700 dark:bg-zinc-800">
           <div className="mb-1 px-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
             Align
           </div>

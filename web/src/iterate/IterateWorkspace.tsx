@@ -86,7 +86,7 @@ async function fetchUrlAsDataUrl(url: string) {
 function statusTone(status: Generation["status"] | "pending") {
   switch (status) {
     case "succeeded":
-      return "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950";
+      return "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300";
     case "failed":
       return "bg-zinc-200 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100";
     case "running":
@@ -644,7 +644,7 @@ export function IterateWorkspace(props: IterateWorkspaceProps) {
                     secondaryButtonClassName,
                     "min-w-[126px]",
                     chainLatestActive
-                      ? "bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-700 dark:text-zinc-50 dark:hover:bg-zinc-600"
+                      ? "bg-zinc-200 text-zinc-900 hover:bg-zinc-200 dark:bg-zinc-700 dark:text-zinc-50 dark:hover:bg-zinc-700"
                       : "",
                   )}
                 >
@@ -714,7 +714,7 @@ export function IterateWorkspace(props: IterateWorkspaceProps) {
                   type="button"
                   onClick={() => void handleGenerate()}
                   disabled={!canGenerate}
-                  className="absolute bottom-2 right-2 inline-flex h-9 w-9 items-center justify-center rounded-md bg-zinc-900 text-white transition hover:bg-black disabled:cursor-not-allowed disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white"
+                  className="absolute bottom-2 right-2 inline-flex h-9 w-9 items-center justify-center rounded-md bg-zinc-900 hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 text-white transition"
                   title="Send"
                   aria-label="Send"
                 >

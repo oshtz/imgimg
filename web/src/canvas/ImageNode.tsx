@@ -6,6 +6,7 @@ import type { ApiBaseUrl } from "../client";
 import { resolveStorageUrl } from "../utils/assets";
 import type { CanvasNode, CanvasEditMode } from "./types";
 import { KonvaShimmerRect } from "./KonvaShimmerRect";
+import { thumbnailCandidate } from "./imageVariant";
 
 /** Resolve a durable asset URL for the desktop runtime. */
 export function resolvedAssetUrl(apiBaseUrl: ApiBaseUrl, node: CanvasNode): string | null {
@@ -61,6 +62,28 @@ export function imageCacheKey(node: CanvasNode): string {
   return `src:${node.src ?? node.id}`;
 }
 
+/** Cache key for the thumbnail variant of a node's image. */
+function thumbCacheKey(node: CanvasNode): string {
+  return `thumb:${imageCacheKey(node)}`;
+}
+
+/** Fetch an image URL into a same-origin object URL and decode it. */
+async function fetchDecodedImage(url: string): Promise<{ objectUrl: string; image: HTMLImageElement }> {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Fetch failed: ${res.status}`);
+  const blob = await res.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  return new Promise((resolve, reject) => {
+    const img = new window.Image();
+    img.onload = () => resolve({ objectUrl, image: img });
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error("Image decode failed"));
+    };
+    img.src = objectUrl;
+  });
+}
+
 // ─── Batch Prefetch ───────────────────────────────────────────────────────
 // Pre-warm the image cache for a set of nodes with controlled concurrency,
 // so images are already available when ImageNode components mount.
@@ -73,7 +96,7 @@ export async function prefetchCanvasImages(
 ): Promise<void> {
   const imageNodes = nodes.filter(n => (n.type === "image" || !n.type) && n.src);
   // Skip nodes already in cache
-  const uncached = imageNodes.filter(n => !imageCacheGet(imageCacheKey(n)));
+  const uncached = imageNodes.filter(n => !imageCacheGet(imageCacheKey(n)) && !imageCacheGet(thumbCacheKey(n)));
   if (uncached.length === 0) return;
 
   let idx = 0;
@@ -82,20 +105,25 @@ export async function prefetchCanvasImages(
       const node = uncached[idx++];
       const cacheKey = imageCacheKey(node);
       // Double-check (another worker may have cached it)
-      if (imageCacheGet(cacheKey)) continue;
+      if (imageCacheGet(cacheKey) || imageCacheGet(thumbCacheKey(node))) continue;
+      const imageUrl = resolvedAssetUrl(apiBaseUrl, node);
+      const fetchUrl = imageUrl ?? node.src!;
+      // Warm the cache with the thumbnail where one exists: a board opens
+      // zoomed out, and thumbnails keep a large board cheap to open. The
+      // original is fetched on demand when a node is viewed large.
+      const thumbUrl = thumbnailCandidate(fetchUrl, { lowRes: true, hasCrop: Boolean(node.crop) });
+      if (thumbUrl) {
+        try {
+          const thumb = await fetchDecodedImage(thumbUrl);
+          imageCacheSet(thumbCacheKey(node), thumb.objectUrl, thumb.image);
+          continue;
+        } catch {
+          // No thumbnail on disk — fall through to the original.
+        }
+      }
       try {
-        const imageUrl = resolvedAssetUrl(apiBaseUrl, node);
-        const fetchUrl = imageUrl ?? node.src!;
-        const res = await fetch(fetchUrl);
-        if (!res.ok) continue;
-        const blob = await res.blob();
-        const objectUrl = URL.createObjectURL(blob);
-        await new Promise<void>((resolve) => {
-          const img = new window.Image();
-          img.onload = () => { imageCacheSet(cacheKey, objectUrl, img); resolve(); };
-          img.onerror = () => { URL.revokeObjectURL(objectUrl); resolve(); };
-          img.src = objectUrl;
-        });
+        const full = await fetchDecodedImage(fetchUrl);
+        imageCacheSet(cacheKey, full.objectUrl, full.image);
       } catch {
         // Skip failed images
       }
@@ -124,6 +152,11 @@ type Props = {
   onGroupRef?: (id: string, ref: Konva.Group | null) => void;
   /** Double-click to enter crop mode */
   onDblClick?: (nodeId: string) => void;
+  /**
+   * True when the node is drawn small enough that its stored thumbnail is as
+   * sharp as the original. The original is then only loaded on zoom-in.
+   */
+  lowRes?: boolean;
 };
 
 /** Duration (seconds) for the fade-in tween when an image finishes loading. */
@@ -132,7 +165,7 @@ const FADE_IN_DURATION = 0.3;
 export const ImageNode = memo(function ImageNode({
   node, isSelected, editMode, panActive, apiBaseUrl,
   onSelect, onDragStart, onDragMove, onDragEnd,
-  onContextMenu, onGroupRef, onDblClick,
+  onContextMenu, onGroupRef, onDblClick, lowRes = false,
 }: Props) {
   const groupRef = useRef<Konva.Group>(null);
   const imageRef = useRef<Konva.Image>(null);
@@ -152,54 +185,83 @@ export const ImageNode = memo(function ImageNode({
   // Load images via the native asset URL resolver and shared cache.
   // The cache prevents re-fetching when viewport culling unmounts/remounts this component.
   // When node.src is undefined (loading skeleton), stay in "loading" state until src arrives.
+  //
+  // Two variants exist per image: the original, and (for stored images) a
+  // thumbnail. While the node is drawn small the thumbnail is enough; when the
+  // user zooms in the original replaces it. `shownKeyRef` records which image
+  // identity is on screen so a variant upgrade never flashes back to a shimmer.
+  const shownKeyRef = useRef<string | null>(null);
+  const shownFullRef = useRef(false);
+  const hadImageRef = useRef(false);
+  const hasCrop = Boolean(node.crop);
   useEffect(() => {
     // No src yet — this is a loading skeleton node; stay in loading state
     if (!node.src) {
+      shownKeyRef.current = null;
+      shownFullRef.current = false;
       setLoadState(node.loadingStatus === "failed" ? "error" : "loading");
       setImage(null);
       return;
     }
 
     let active = true;
-    setLoadState("loading");
-    setImage(null);
+    const cacheKey = imageCacheKey(node);
+    const thumbKey = thumbCacheKey(node);
+    const sameIdentity = shownKeyRef.current === cacheKey;
+
+    // Already showing the original for this image: nothing can improve on it.
+    if (sameIdentity && shownFullRef.current) return;
+
+    const show = (img: HTMLImageElement, isFull: boolean) => {
+      shownKeyRef.current = cacheKey;
+      shownFullRef.current = isFull;
+      setImage(img);
+      setLoadState("loaded");
+    };
+
+    if (!sameIdentity) {
+      shownFullRef.current = false;
+      setLoadState("loading");
+      setImage(null);
+    }
 
     // Check shared cache first
-    const cacheKey = imageCacheKey(node);
-    const cached = imageCacheGet(cacheKey);
-    if (cached) {
-      wasCachedAtMount.current = true;
-      setImage(cached.image);
-      setLoadState("loaded");
+    const cachedFull = imageCacheGet(cacheKey);
+    if (cachedFull) {
+      if (!sameIdentity) wasCachedAtMount.current = true;
+      show(cachedFull.image, true);
       return;
     }
 
+    // Prefer the durable asset URL when metadata is available.
+    const imageUrl = resolvedAssetUrl(apiBaseUrl, node);
+    const fetchUrl = imageUrl ?? node.src;
+    const thumbUrl = thumbnailCandidate(fetchUrl, { lowRes: true, hasCrop });
+    const cachedThumb = thumbUrl ? imageCacheGet(thumbKey) : undefined;
+    if (cachedThumb && !sameIdentity) {
+      // Show the thumbnail immediately; the original (if needed) loads behind it.
+      wasCachedAtMount.current = true;
+      show(cachedThumb.image, false);
+    }
+    // Small on screen and a thumbnail is already up: the original is not needed yet.
+    if (lowRes && (cachedThumb || (sameIdentity && !shownFullRef.current))) return;
+
     (async () => {
+      if (lowRes && thumbUrl) {
+        try {
+          const thumb = await fetchDecodedImage(thumbUrl);
+          imageCacheSet(thumbKey, thumb.objectUrl, thumb.image);
+          if (active) show(thumb.image, false);
+          return;
+        } catch {
+          // No thumbnail stored for this image — use the original.
+        }
+      }
       try {
-        // Prefer the durable asset URL when metadata is available.
-        const imageUrl = resolvedAssetUrl(apiBaseUrl, node);
-        const fetchUrl = imageUrl ?? node.src;
-        const res = await fetch(fetchUrl!);
-        if (!res.ok) throw new Error(`Fetch failed: ${res.status}`);
-        const blob = await res.blob();
-        if (!active) return;
-        const objectUrl = URL.createObjectURL(blob);
-        const img = new window.Image();
-        img.onload = () => {
-          if (active) {
-            imageCacheSet(cacheKey, objectUrl, img);
-            setImage(img);
-            setLoadState("loaded");
-          } else {
-            // Component unmounted before load finished — still cache it
-            imageCacheSet(cacheKey, objectUrl, img);
-          }
-        };
-        img.onerror = () => {
-          URL.revokeObjectURL(objectUrl);
-          if (active) setLoadState("error");
-        };
-        img.src = objectUrl;
+        const full = await fetchDecodedImage(fetchUrl!);
+        // Cache even if the component unmounted before the load finished.
+        imageCacheSet(cacheKey, full.objectUrl, full.image);
+        if (active) show(full.image, true);
       } catch {
         // Fallback: load directly via <img> tag
         if (!active) return;
@@ -211,13 +273,11 @@ export const ImageNode = memo(function ImageNode({
         const img = new window.Image();
         img.crossOrigin = "anonymous";
         img.onload = () => {
-          if (active) {
-            setImage(img);
-            setLoadState("loaded");
-          }
+          if (active) show(img, true);
         };
         img.onerror = () => {
-          if (active) setLoadState("error");
+          // Keep a thumbnail that is already on screen rather than showing an error.
+          if (active && shownKeyRef.current !== cacheKey) setLoadState("error");
         };
         img.src = fallbackSrc;
       }
@@ -227,14 +287,17 @@ export const ImageNode = memo(function ImageNode({
       active = false;
       // Do NOT revoke object URLs here — they are owned by the shared cache
     };
-  }, [node.src, node.loadingStatus, apiBaseUrl, node.asset, node.generationId]);
+  }, [node.src, node.loadingStatus, apiBaseUrl, node.asset, node.generationId, lowRes, hasCrop]);
 
   // Fade-in tween when the image first becomes available (skip if prefetched/cached)
   useEffect(() => {
     const imgNode = imageRef.current;
+    const replacingVisibleImage = hadImageRef.current;
+    hadImageRef.current = Boolean(image);
     if (!imgNode || !image) return;
-    if (wasCachedAtMount.current) {
-      // Image was already in cache — show instantly
+    if (wasCachedAtMount.current || replacingVisibleImage) {
+      // Image was already in cache, or this is the original replacing its
+      // thumbnail — show instantly rather than fading through transparent.
       imgNode.opacity(1);
       return;
     }
@@ -385,6 +448,21 @@ export const ImageNode = memo(function ImageNode({
             listening={false}
           />
         </>
+      )}
+
+      {/* Caption (model name, variable values, tool) */}
+      {node.caption && (
+        <Text
+          text={node.caption}
+          x={0}
+          y={node.height + 6}
+          width={node.width}
+          fontSize={12}
+          fill={isDark ? "#a1a1aa" : "#71717a"}
+          wrap="none"
+          ellipsis
+          listening={false}
+        />
       )}
 
       {/* Selection border */}

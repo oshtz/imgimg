@@ -36,6 +36,7 @@ import {
   TbTrash,
   TbGripVertical,
   TbLayoutBoard,
+  TbLayoutGrid,
   TbLayoutSidebarLeftCollapse,
   TbLayoutSidebarLeftExpand,
   TbX,
@@ -178,6 +179,8 @@ function DragOverlayContent(props: { label: string; engine?: string }) {
 
 const COLLAPSED_FOLDERS_KEY = "imgimg.sidebar.collapsedFolders";
 const COLLAPSED_PROVIDERS_KEY = "imgimg.sidebar.collapsedProviders";
+const MORE_VIEWS_OPEN_KEY = "imgimg.sidebar.moreViewsOpen";
+const WORKFLOWS_OPEN_KEY = "imgimg.sidebar.workflowsOpen";
 
 const ENGINE_DISPLAY_ORDER: string[] = ["replicate", "fal", "openrouter", "kie", "comfy", "comfyui"];
 
@@ -841,6 +844,28 @@ export function Sidebar(props: {
   const audioActive = props.activeView === "audio";
   const iterateActive = props.activeView === "iterate";
   const canvasActive = props.activeView === "canvas";
+  // The single-purpose views are kept out of the way; the canvas does their jobs.
+  const [moreOpen, setMoreOpen] = useState(() => {
+    try { return localStorage.getItem(MORE_VIEWS_OPEN_KEY) === "true"; } catch { return false; }
+  });
+  const toggleMore = () =>
+    setMoreOpen((open) => {
+      try { localStorage.setItem(MORE_VIEWS_OPEN_KEY, String(!open)); } catch { /* lasts for this session only */ }
+      return !open;
+    });
+  const [workflowsOpen, setWorkflowsOpen] = useState(() => {
+    try { return localStorage.getItem(WORKFLOWS_OPEN_KEY) === "true"; } catch { return false; }
+  });
+  const toggleWorkflows = () =>
+    setWorkflowsOpen((open) => {
+      try { localStorage.setItem(WORKFLOWS_OPEN_KEY, String(!open)); } catch { /* lasts for this session only */ }
+      return !open;
+    });
+  // A workflow's own page is open: keep the list visible so it shows where you are.
+  const workflowViewActive = props.activeView === "generate" && Boolean(props.workflow);
+  const showWorkflows = workflowsOpen || workflowViewActive;
+  const moreViewActive = galleryActive || promptsActive || compareActive || audioActive || iterateActive;
+  const showMoreViews = moreOpen || moreViewActive;
   const [renamingCanvasId, setRenamingCanvasId] = useState<string | null>(null);
   const [canvasToDelete, setCanvasToDelete] = useState<CanvasMeta | null>(null);
   const [renameValue, setRenameValue] = useState("");
@@ -1082,14 +1107,6 @@ export function Sidebar(props: {
                 const isActive = canvasActive && props.activeCanvasId === canvas.id;
                 return (
                   <div key={canvas.id} className="group/crow relative flex items-center">
-                    {/* Selection dot */}
-                    <div className="relative flex shrink-0 items-center px-1">
-                      {isActive && (
-                        <span className="absolute inset-0 flex items-center justify-center">
-                          <span className="h-1.5 w-1.5 rounded-full bg-zinc-900 dark:bg-zinc-100" />
-                        </span>
-                      )}
-                    </div>
                     {renamingCanvasId === canvas.id ? (
                       <input
                         ref={renameInputRef}
@@ -1104,9 +1121,9 @@ export function Sidebar(props: {
                         type="button"
                         onClick={() => props.onCanvasSelect?.(canvas.id)}
                         className={cn(
-                          "flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-2.5 text-left text-sm transition-colors",
+                          "flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-2 text-left text-sm transition-colors",
                           isActive
-                            ? "font-medium text-zinc-900 dark:text-zinc-100"
+                            ? "bg-zinc-100 font-medium text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
                             : "text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-900/50 dark:hover:text-zinc-100"
                         )}
                       >
@@ -1144,13 +1161,21 @@ export function Sidebar(props: {
           </>
         )}
 
-        {/* ── Workflows section ── */}
+        {/* ── Workflows section: the single-workflow pages, folded away until wanted ── */}
         <div className="mb-2 flex items-center justify-between px-2">
-          <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+          <button
+            type="button"
+            onClick={toggleWorkflows}
+            aria-expanded={showWorkflows}
+            aria-controls="sidebar-workflows"
+            disabled={workflowViewActive}
+            className="flex items-center gap-2 rounded text-[11px] font-medium uppercase tracking-wide text-zinc-500 transition-colors hover:text-zinc-800 disabled:cursor-default disabled:hover:text-zinc-500 dark:text-zinc-400 dark:hover:text-zinc-200 dark:disabled:hover:text-zinc-400"
+          >
             <TbWand className="h-3.5 w-3.5" />
             Workflows
-          </div>
-          {props.onCreateFolder && (
+            <TbChevronDown className={cn("h-3 w-3 transition-transform", showWorkflows ? "" : "-rotate-90")} />
+          </button>
+          {showWorkflows && props.onCreateFolder && (
             <button
               type="button"
               onClick={() => props.onCreateFolder?.("New Folder")}
@@ -1162,7 +1187,8 @@ export function Sidebar(props: {
             </button>
           )}
         </div>
-        <nav className="space-y-0.5">
+        {showWorkflows && (
+        <nav id="sidebar-workflows" className="space-y-0.5">
           <SortableWorkflowList
             workflows={props.workflows}
             activeWorkflow={!canvasActive ? props.workflow : ""}
@@ -1177,90 +1203,107 @@ export function Sidebar(props: {
             enabledProviders={props.enabledProviders}
           />
         </nav>
+        )}
       </div>
 
       {/* Bottom actions */}
       <div className="space-y-1 border-t border-zinc-200 p-3 dark:border-zinc-800">
-        {props.onGalleryOpen && (
-          <button
-            type="button"
-            onClick={() => { setFeatureExplored("gallery"); props.onGalleryOpen!(); }}
-            className={cn(
-              "flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm transition-colors",
-              galleryActive
-                ? "bg-zinc-100 text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
-                : "text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-900/50 dark:hover:text-zinc-100"
+        <button
+          type="button"
+          onClick={toggleMore}
+          aria-expanded={showMoreViews}
+          aria-controls="sidebar-more-views"
+          disabled={moreViewActive}
+          className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-sm text-zinc-600 transition-colors hover:bg-zinc-50 hover:text-zinc-900 disabled:cursor-default disabled:hover:bg-transparent dark:text-zinc-400 dark:hover:bg-zinc-900/50 dark:hover:text-zinc-100"
+        >
+          <TbLayoutGrid className="h-4 w-4" />
+          More views
+          <TbChevronDown className={cn("ml-auto h-3.5 w-3.5 text-zinc-400 transition-transform", showMoreViews ? "" : "-rotate-90")} />
+        </button>
+        {showMoreViews && (
+          <div id="sidebar-more-views" className="space-y-1 pl-2">
+            {props.onGalleryOpen && (
+              <button
+                type="button"
+                onClick={() => { setFeatureExplored("gallery"); props.onGalleryOpen!(); }}
+                className={cn(
+                  "flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm transition-colors",
+                  galleryActive
+                    ? "bg-zinc-100 text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+                    : "text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-900/50 dark:hover:text-zinc-100"
+                )}
+              >
+                <TbPhoto className="h-4 w-4" />
+                Gallery
+                <DiscoveryDot feature="gallery" />
+              </button>
             )}
-          >
-            <TbPhoto className="h-4 w-4" />
-            Gallery
-            <DiscoveryDot feature="gallery" />
-          </button>
-        )}
-        {props.onAudioOpen && (
-          <button
-            type="button"
-            onClick={props.onAudioOpen}
-            className={cn(
-              "flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm transition-colors",
-              audioActive
-                ? "bg-zinc-100 text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
-                : "text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-900/50 dark:hover:text-zinc-100"
+            {props.onAudioOpen && (
+              <button
+                type="button"
+                onClick={props.onAudioOpen}
+                className={cn(
+                  "flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm transition-colors",
+                  audioActive
+                    ? "bg-zinc-100 text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+                    : "text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-900/50 dark:hover:text-zinc-100"
+                )}
+              >
+                <TbHeadphones className="h-4 w-4" />
+                Audio Desk
+              </button>
             )}
-          >
-            <TbHeadphones className="h-4 w-4" />
-            Audio Desk
-          </button>
-        )}
-        {props.onIterateOpen && (
-          <button
-            type="button"
-            onClick={props.onIterateOpen}
-            className={cn(
-              "flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm transition-colors",
-              iterateActive
-                ? "bg-zinc-100 text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
-                : "text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-900/50 dark:hover:text-zinc-100"
+            {props.onIterateOpen && (
+              <button
+                type="button"
+                onClick={props.onIterateOpen}
+                className={cn(
+                  "flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm transition-colors",
+                  iterateActive
+                    ? "bg-zinc-100 text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+                    : "text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-900/50 dark:hover:text-zinc-100"
+                )}
+              >
+                <TbMessageCircle className="h-4 w-4" />
+                Iterate
+              </button>
             )}
-          >
-            <TbMessageCircle className="h-4 w-4" />
-            Iterate
-          </button>
-        )}
-        {props.onPromptsOpen && (
-          <button
-            type="button"
-            onClick={props.onPromptsOpen}
-            className={cn(
-              "flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm transition-colors",
-              promptsActive
-                ? "bg-zinc-100 text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
-                : "text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-900/50 dark:hover:text-zinc-100"
+            {props.onPromptsOpen && (
+              <button
+                type="button"
+                onClick={props.onPromptsOpen}
+                className={cn(
+                  "flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm transition-colors",
+                  promptsActive
+                    ? "bg-zinc-100 text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+                    : "text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-900/50 dark:hover:text-zinc-100"
+                )}
+              >
+                <TbBookmark className="h-4 w-4" />
+                Prompts
+              </button>
             )}
-          >
-            <TbBookmark className="h-4 w-4" />
-            Prompts
-          </button>
-        )}
-        {props.onCompareOpen && (
-          <button
-            type="button"
-            onClick={props.onCompareOpen}
-            className={cn(
-              "flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm transition-colors",
-              compareActive
-                ? "bg-zinc-100 text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
-                : "text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-900/50 dark:hover:text-zinc-100"
+            {props.onCompareOpen && (
+              <button
+                type="button"
+                onClick={props.onCompareOpen}
+                className={cn(
+                  "flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm transition-colors",
+                  compareActive
+                    ? "bg-zinc-100 text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+                    : "text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-900/50 dark:hover:text-zinc-100"
+                )}
+              >
+                <TbColumns className="h-4 w-4" />
+                Compare
+              </button>
             )}
-          >
-            <TbColumns className="h-4 w-4" />
-            Compare
-          </button>
+          </div>
         )}
         <button
           type="button"
           onClick={() => openStorageFolder()}
-          className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-zinc-600 transition-colors hover:bg-zinc-50 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-900/50 dark:hover:text-zinc-100"
+          className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-sm text-zinc-600 transition-colors hover:bg-zinc-50 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-900/50 dark:hover:text-zinc-100"
         >
           <TbFolderOpen className="h-4 w-4" />
           Output folder
@@ -1269,7 +1312,7 @@ export function Sidebar(props: {
           <button
             type="button"
             onClick={props.onSettingsOpen}
-            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-zinc-600 transition-colors hover:bg-zinc-50 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-900/50 dark:hover:text-zinc-100"
+            className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-sm text-zinc-600 transition-colors hover:bg-zinc-50 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-900/50 dark:hover:text-zinc-100"
           >
             <TbSettings className="h-4 w-4" />
             Settings
@@ -1281,7 +1324,7 @@ export function Sidebar(props: {
       {props.onWidthChange && (
         <div
           onMouseDown={handleMouseDown}
-          className="absolute inset-y-0 -right-1 w-2 cursor-col-resize hover:bg-blue-500/20 active:bg-blue-500/30"
+          className="absolute inset-y-0 -right-1 w-2 cursor-col-resize transition-colors hover:bg-zinc-400/30 active:bg-zinc-400/50"
         />
       )}
       <ConfirmDialog

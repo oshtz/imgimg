@@ -3,6 +3,7 @@ import { TbCheck, TbX, TbArrowBackUp } from "react-icons/tb";
 import type { ApiBaseUrl } from "../client";
 import { resolvedAssetUrl } from "./ImageNode";
 import type { CanvasNode, CanvasViewport } from "./types";
+import { useKeepInView } from "./useKeepInView";
 
 type CropRect = { x: number; y: number; width: number; height: number };
 
@@ -68,6 +69,7 @@ export function CanvasCropOverlay({ node, viewport, apiBaseUrl, onApply, onReset
 
   // Aspect ratio preset
   const [aspectPreset, setAspectPreset] = useState<AspectPreset>("free");
+  const keepToolbar = useKeepInView<HTMLDivElement>();
   const aspectPresetRef = useRef(aspectPreset);
   aspectPresetRef.current = aspectPreset;
 
@@ -440,9 +442,8 @@ export function CanvasCropOverlay({ node, viewport, apiBaseUrl, onApply, onReset
   const toolbarTopY = screenY - toolbarGap;
   const flipBelow = toolbarTopY - toolbarHeight < 0;
   const toolbarY = flipBelow ? screenY + screenH + toolbarGap : toolbarTopY;
+  // Centred on the image; useKeepInView pulls it back inside the canvas when that runs off the edge.
   const toolbarCenterX = screenX + screenW / 2;
-  // Clamp horizontal center so toolbar stays within viewport
-  const clampedToolbarX = Math.max(220, Math.min(toolbarCenterX, window.innerWidth - 220));
 
   // ─── Aspect preset config ─────────────────────────────────────────────
   const presets: { key: AspectPreset; label: string }[] = [
@@ -571,8 +572,9 @@ export function CanvasCropOverlay({ node, viewport, apiBaseUrl, onApply, onReset
 
       {/* ─── Toolbar above (or below) the crop area ──────────────── */}
       <div
+        ref={keepToolbar.ref}
         className={`absolute z-50 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-2 shadow-lg dark:border-zinc-700 dark:bg-zinc-800 ${flipBelow ? "" : "-translate-y-full"}`}
-        style={{ left: clampedToolbarX, top: toolbarY }}
+        style={{ ...keepToolbar.style, left: toolbarCenterX, top: toolbarY }}
       >
         {/* Aspect ratio presets */}
         <div className="flex items-center gap-0.5">
@@ -580,9 +582,9 @@ export function CanvasCropOverlay({ node, viewport, apiBaseUrl, onApply, onReset
             <button
               key={p.key}
               onClick={() => handlePresetChange(p.key)}
-              className={`rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+              className={`h-7 rounded-md px-1.5 text-[11px] font-medium transition-colors ${
                 aspectPreset === p.key
-                  ? "bg-zinc-500 text-white"
+                  ? "bg-zinc-100 text-zinc-900 dark:bg-zinc-700 dark:text-zinc-100"
                   : "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-700"
               }`}
             >
@@ -598,7 +600,7 @@ export function CanvasCropOverlay({ node, viewport, apiBaseUrl, onApply, onReset
           <>
             <button
               onClick={handleAnimatedReset}
-              className="flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-700"
+              className="flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-700"
               title="Reset crop (show full image)"
             >
               <TbArrowBackUp size={14} />
@@ -611,7 +613,7 @@ export function CanvasCropOverlay({ node, viewport, apiBaseUrl, onApply, onReset
         {/* Cancel */}
         <button
           onClick={onCancel}
-          className="rounded p-1.5 text-zinc-500 transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-700"
+          className="rounded-md p-1.5 text-zinc-500 transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-700"
           title="Cancel (Esc)"
         >
           <TbX size={16} />
@@ -620,7 +622,7 @@ export function CanvasCropOverlay({ node, viewport, apiBaseUrl, onApply, onReset
         {/* Apply */}
         <button
           onClick={handleApply}
-          className="rounded bg-zinc-500 p-1.5 text-white transition-colors hover:bg-zinc-600"
+          className="rounded-md bg-zinc-900 hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 p-1.5 text-white transition-colors"
           title="Apply crop (Enter)"
         >
           <TbCheck size={16} />

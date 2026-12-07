@@ -1,8 +1,10 @@
 import { useCallback, useMemo, useState } from "react";
-import { TbArrowsMaximize, TbX, TbSend } from "react-icons/tb";
+import { TbArrowsMaximize, TbX, TbSend, TbLoader2 } from "react-icons/tb";
 import { createOutpaintGeneration } from "../client";
+import { ChipSelect } from "../components/ui/ChipSelect";
 import type { ApiBaseUrl } from "../api";
 import type { CanvasNode, CanvasViewport } from "./types";
+import { useKeepInView } from "./useKeepInView";
 
 const DEFAULT_OUTPAINT_PROMPT = "Seamlessly extend the image, maintaining the style and content";
 
@@ -76,6 +78,7 @@ export function CanvasOutpaintPanel({ node, viewport, apiBaseUrl, modelId, onCom
   const [selectedAR, setSelectedAR] = useState("manual");
   const [edgeBlend, setEdgeBlend] = useState(64);
   const [denoise, setDenoise] = useState(0.8);
+  const keep = useKeepInView<HTMLDivElement>();
 
   const screenX = node.x * viewport.scale + viewport.x;
   const screenY = node.y * viewport.scale + viewport.y;
@@ -190,31 +193,34 @@ export function CanvasOutpaintPanel({ node, viewport, apiBaseUrl, modelId, onCom
 
       {/* Controls panel */}
       <div
-        className="absolute z-50 -translate-x-1/2 rounded-lg border border-zinc-200 bg-white p-4 shadow-lg dark:border-zinc-700 dark:bg-zinc-800"
-        style={{ left: screenX + screenW / 2, top: screenY + screenH + 16 }}
+        ref={keep.ref}
+        className="absolute z-50 -translate-x-1/2 rounded-lg border border-zinc-200 bg-white p-3 shadow-lg dark:border-zinc-700 dark:bg-zinc-800"
+        style={{ ...keep.style, left: screenX + screenW / 2, top: screenY + screenH + 16 }}
       >
         <div className="mb-3 flex items-center justify-between">
           <h4 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
             <TbArrowsMaximize className="mr-1.5 inline" size={14} />
             Outpaint
           </h4>
-          <button onClick={onCancel} className="text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300">
+          <button onClick={onCancel} aria-label="Close" className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-700 dark:hover:text-zinc-200">
             <TbX size={16} />
           </button>
         </div>
 
         {/* Aspect ratio selector */}
         <div className="mb-3 flex items-center gap-2">
-          <span className="text-xs text-zinc-500">Ratio:</span>
-          <select
+          <span className="w-14 shrink-0 text-xs text-zinc-500">Ratio</span>
+          <ChipSelect
+            bordered
+            aria-label="Aspect ratio"
             value={selectedAR}
+            display={ASPECT_RATIO_PRESETS.find((ar) => ar.value === selectedAR)?.label ?? selectedAR}
             onChange={(e) => setSelectedAR(e.target.value)}
-            className="rounded-lg border border-zinc-200 bg-zinc-50 px-2 py-1 text-xs text-zinc-700 focus:border-zinc-500 focus:outline-hidden dark:border-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
           >
             {ASPECT_RATIO_PRESETS.map((ar) => (
               <option key={ar.value} value={ar.value}>{ar.label}</option>
             ))}
-          </select>
+          </ChipSelect>
           {!isManual && arExpansion && (
             <span className="text-[10px] text-zinc-400">
               {node.naturalWidth + arExpansion.left + arExpansion.right}×{node.naturalHeight + arExpansion.top + arExpansion.bottom}px
@@ -225,16 +231,16 @@ export function CanvasOutpaintPanel({ node, viewport, apiBaseUrl, modelId, onCom
         {/* Direction toggles (manual mode only) */}
         {isManual && (
           <div className="mb-3 flex items-center gap-2">
-            <span className="text-xs text-zinc-500">Expand:</span>
+            <span className="w-14 shrink-0 text-xs text-zinc-500">Expand</span>
             {(["top", "right", "bottom", "left"] as Direction[]).map((dir) => (
               <button
                 key={dir}
                 onClick={() => toggleDirection(dir)}
                 className={[
-                  "rounded-lg px-2 py-1 text-xs font-medium capitalize transition-colors",
+                  "h-7 rounded-lg px-2 text-xs font-medium capitalize transition-colors",
                   directions.has(dir)
-                    ? "bg-zinc-200 text-zinc-700 dark:bg-zinc-900/40 dark:text-zinc-400"
-                    : "bg-zinc-100 text-zinc-500 dark:bg-zinc-700 dark:text-zinc-400",
+                    ? "bg-zinc-100 text-zinc-900 dark:bg-zinc-700 dark:text-zinc-100"
+                    : "text-zinc-500 hover:bg-zinc-50 dark:text-zinc-400 dark:hover:bg-zinc-700/50",
                 ].join(" ")}
               >
                 {dir}
@@ -246,7 +252,7 @@ export function CanvasOutpaintPanel({ node, viewport, apiBaseUrl, modelId, onCom
         {/* Pixels slider (manual mode only) */}
         {isManual && (
           <div className="mb-3 flex items-center gap-2">
-            <span className="text-xs text-zinc-500">Pixels:</span>
+            <span className="w-14 shrink-0 text-xs text-zinc-500">Pixels</span>
             <input
               type="range"
               min={64}
@@ -300,7 +306,7 @@ export function CanvasOutpaintPanel({ node, viewport, apiBaseUrl, modelId, onCom
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             placeholder="Optional: describe the expanded area..."
-            className="flex-1 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-1.5 text-sm text-zinc-900 placeholder-zinc-400 focus:border-zinc-500 focus:outline-hidden dark:border-zinc-600 dark:bg-zinc-800 dark:text-zinc-100"
+            className="flex-1 h-8 rounded-lg border border-zinc-200 bg-white px-3 text-xs text-zinc-900 placeholder-zinc-400 focus:border-zinc-400 focus:outline-hidden dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
             onKeyDown={(e) => {
               if (e.key === "Enter") void handleSubmit();
             }}
@@ -308,9 +314,11 @@ export function CanvasOutpaintPanel({ node, viewport, apiBaseUrl, modelId, onCom
           <button
             onClick={() => void handleSubmit()}
             disabled={submitting || totalExpand === 0}
-            className="rounded-lg bg-zinc-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
+            title="Outpaint (Enter)"
+            aria-label="Outpaint"
+            className="flex h-8 items-center rounded-lg bg-zinc-900 px-3 text-sm font-medium text-white hover:bg-zinc-700 disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white dark:disabled:bg-zinc-700 dark:disabled:text-zinc-500"
           >
-            {submitting ? "..." : <TbSend size={16} />}
+            {submitting ? <TbLoader2 size={16} className="animate-spin" /> : <TbSend size={16} />}
           </button>
         </div>
       </div>

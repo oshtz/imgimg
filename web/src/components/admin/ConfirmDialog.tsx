@@ -132,7 +132,7 @@ export function ConfirmDialog({
               "focus:outline-hidden focus:ring-2",
               isDestructive
                 ? "bg-red-600 text-white hover:bg-red-700 focus:ring-red-500"
-                : "bg-zinc-600 text-white hover:bg-zinc-700 focus:ring-zinc-500",
+                : "bg-zinc-900 text-white hover:bg-zinc-700 focus:ring-zinc-500 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white",
             ].join(" ")}
           >
             {confirmLabel}

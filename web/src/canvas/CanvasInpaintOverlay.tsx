@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { TbBrush, TbEraser, TbArrowBackUp, TbX, TbSend } from "react-icons/tb";
+import { TbBrush, TbEraser, TbArrowBackUp, TbX, TbSend, TbLoader2 } from "react-icons/tb";
 import type { ApiBaseUrl } from "../client";
 import { resolvedAssetUrl } from "./ImageNode";
 import type { CanvasNode, CanvasViewport } from "./types";
 import { extractError } from "../utils/extractError";
+import { useKeepInView } from "./useKeepInView";
 
 type Point = { x: number; y: number };
 
@@ -28,6 +29,8 @@ export function CanvasInpaintOverlay({ node, viewport, apiBaseUrl, onComplete, o
   const [prompt, setPrompt] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [cursorPos, setCursorPos] = useState<Point | null>(null);
+  const keepTools = useKeepInView<HTMLDivElement>();
+  const keepPrompt = useKeepInView<HTMLDivElement>();
 
   // Screen position & size of the overlay, matching the node
   const screenX = node.x * viewport.scale + viewport.x;
@@ -313,19 +316,20 @@ export function CanvasInpaintOverlay({ node, viewport, apiBaseUrl, onComplete, o
 
       {/* Toolbar */}
       <div
+        ref={keepTools.ref}
         className="absolute z-50 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-2 shadow-lg dark:border-zinc-700 dark:bg-zinc-800"
-        style={{ left: screenX + screenW / 2, top: screenY - 56 }}
+        style={{ ...keepTools.style, left: screenX + screenW / 2, top: screenY - 56 }}
       >
         <button
           onClick={() => setMode("paint")}
-          className={`rounded p-1.5 ${mode === "paint" ? "bg-zinc-200 text-zinc-700 dark:bg-zinc-900/40 dark:text-zinc-400" : "text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-700"}`}
+          className={`rounded-md p-1.5 ${mode === "paint" ? "bg-zinc-100 text-zinc-900 dark:bg-zinc-700 dark:text-zinc-100" : "text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-700"}`}
           title="Paint mask"
         >
           <TbBrush size={16} />
         </button>
         <button
           onClick={() => setMode("erase")}
-          className={`rounded p-1.5 ${mode === "erase" ? "bg-zinc-200 text-zinc-700 dark:bg-zinc-900/40 dark:text-zinc-400" : "text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-700"}`}
+          className={`rounded-md p-1.5 ${mode === "erase" ? "bg-zinc-100 text-zinc-900 dark:bg-zinc-700 dark:text-zinc-100" : "text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-700"}`}
           title="Erase mask"
         >
           <TbEraser size={16} />
@@ -343,26 +347,27 @@ export function CanvasInpaintOverlay({ node, viewport, apiBaseUrl, onComplete, o
           title={`Brush size: ${brushSize}`}
         />
 
-        <button onClick={handleUndo} className="rounded p-1.5 text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-700" title="Undo">
+        <button onClick={handleUndo} className="rounded-md p-1.5 text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-700" title="Undo">
           <TbArrowBackUp size={16} />
         </button>
 
-        <button onClick={onCancel} className="rounded p-1.5 text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-700" title="Cancel">
+        <button onClick={onCancel} className="rounded-md p-1.5 text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-700" title="Cancel">
           <TbX size={16} />
         </button>
       </div>
 
       {/* Prompt bar below the image */}
       <div
+        ref={keepPrompt.ref}
         className="absolute z-50 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-2 shadow-lg dark:border-zinc-700 dark:bg-zinc-800"
-        style={{ left: screenX + screenW / 2, top: screenY + screenH + 12 }}
+        style={{ ...keepPrompt.style, left: screenX + screenW / 2, top: screenY + screenH + 12 }}
       >
         <input
           type="text"
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
           placeholder="Describe what to paint..."
-          className="w-64 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-1.5 text-sm text-zinc-900 placeholder-zinc-400 focus:border-zinc-500 focus:outline-hidden dark:border-zinc-600 dark:bg-zinc-800 dark:text-zinc-100"
+          className="w-64 h-8 rounded-lg border border-zinc-200 bg-white px-3 text-xs text-zinc-900 placeholder-zinc-400 focus:border-zinc-400 focus:outline-hidden dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
           onKeyDown={(e) => {
             if (e.key === "Enter") void handleSubmit();
           }}
@@ -370,9 +375,11 @@ export function CanvasInpaintOverlay({ node, viewport, apiBaseUrl, onComplete, o
         <button
           onClick={() => void handleSubmit()}
           disabled={!prompt.trim() || submitting}
-          className="rounded-lg bg-zinc-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
+          title="Inpaint (Enter)"
+          aria-label="Inpaint"
+          className="flex h-8 items-center rounded-lg bg-zinc-900 px-3 text-sm font-medium text-white hover:bg-zinc-700 disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white dark:disabled:bg-zinc-700 dark:disabled:text-zinc-500"
         >
-          {submitting ? "..." : <TbSend size={16} />}
+          {submitting ? <TbLoader2 size={16} className="animate-spin" /> : <TbSend size={16} />}
         </button>
       </div>
     </>

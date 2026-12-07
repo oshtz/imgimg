@@ -6,9 +6,11 @@ type Params = {
   viewport: Viewport;
   dimensions: { width: number; height: number };
   dispatch: (action: any) => void;
+  /** Stores pasted files and places them; without it a pasted image is a session-only blob. */
+  onImportFiles?: (files: File[], center: { x: number; y: number }) => void;
 };
 
-export function useClipboardPaste({ viewport, dimensions, dispatch }: Params) {
+export function useClipboardPaste({ viewport, dimensions, dispatch, onImportFiles }: Params) {
   useEffect(() => {
     const handler = (e: ClipboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
@@ -19,6 +21,13 @@ export function useClipboardPaste({ viewport, dimensions, dispatch }: Params) {
           e.preventDefault();
           const file = item.getAsFile();
           if (!file) continue;
+          if (onImportFiles) {
+            onImportFiles([file], {
+              x: (-viewport.x + (dimensions.width || window.innerWidth) / 2) / viewport.scale,
+              y: (-viewport.y + (dimensions.height || window.innerHeight) / 2) / viewport.scale,
+            });
+            break;
+          }
           const url = URL.createObjectURL(file);
           const img = new window.Image();
           img.onload = () => {
@@ -46,5 +55,5 @@ export function useClipboardPaste({ viewport, dimensions, dispatch }: Params) {
     };
     window.addEventListener("paste", handler);
     return () => window.removeEventListener("paste", handler);
-  }, [viewport, dimensions, dispatch]);
+  }, [viewport, dimensions, dispatch, onImportFiles]);
 }

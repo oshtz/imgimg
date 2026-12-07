@@ -1,9 +1,12 @@
-import { TbEye, TbEyeOff, TbLock, TbLockOpen, TbPhoto, TbNote, TbFrame, TbShape, TbX } from "react-icons/tb";
+import { TbCube, TbEye, TbEyeOff, TbLock, TbLockOpen, TbMusic, TbPhoto, TbNote, TbFrame, TbShape, TbVideo, TbX } from "react-icons/tb";
 import { useCanvas } from "./CanvasProvider";
 import type { CanvasNode } from "./types";
 
 const NODE_TYPE_ICONS: Record<string, React.ComponentType<{ size: number }>> = {
   image: TbPhoto,
+  video: TbVideo,
+  audio: TbMusic,
+  mesh: TbCube,
   text: TbNote,
   frame: TbFrame,
   shape: TbShape,
@@ -13,7 +16,12 @@ function nodeLabel(n: CanvasNode): string {
   if (n.type === "frame") return n.title || "Frame";
   if (n.type === "text") return n.text?.slice(0, 30) || "Sticky Note";
   if (n.type === "shape") return n.shapeKind ?? "Shape";
-  if (n.prompt) return n.prompt.slice(0, 30) + "...";
+  if ((n.type === "audio" || n.type === "mesh") && n.title) return n.title.slice(0, 30);
+  if (n.caption) return n.caption.slice(0, 30);
+  if (n.prompt) return n.prompt.length > 30 ? n.prompt.slice(0, 30) + "..." : n.prompt;
+  if (n.type === "video") return "Video";
+  if (n.type === "audio") return "Audio";
+  if (n.type === "mesh") return "3D model";
   return "Image";
 }
 
@@ -21,9 +29,12 @@ type Props = {
   onClose: () => void;
   containerWidth: number;
   containerHeight: number;
+  /** Position from the bottom-left corner of the canvas. */
+  left?: number;
+  bottom?: number;
 };
 
-export function LayersPanel({ onClose, containerWidth, containerHeight }: Props) {
+export function LayersPanel({ onClose, containerWidth, containerHeight, left = 16, bottom = 16 }: Props) {
   const { state, dispatch } = useCanvas();
 
   // Sort by zIndex highest-first (top of stack first in list).
@@ -47,9 +58,9 @@ export function LayersPanel({ onClose, containerWidth, containerHeight }: Props)
       <div
         key={node.id}
         className={[
-          "flex items-center gap-1.5 rounded px-2 py-1 text-xs cursor-pointer",
+          "flex items-center gap-1.5 rounded-md px-2 py-1 text-xs cursor-pointer",
           isSelected
-            ? "bg-zinc-100 text-zinc-700 dark:bg-zinc-900/30 dark:text-zinc-400"
+            ? "bg-zinc-100 text-zinc-900 dark:bg-zinc-700 dark:text-zinc-100"
             : "text-zinc-700 hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-zinc-700/50",
         ].join(" ")}
         style={{ paddingLeft: 8 + indent * 16 }}
@@ -97,10 +108,13 @@ export function LayersPanel({ onClose, containerWidth, containerHeight }: Props)
   };
 
   return (
-    <div className="absolute bottom-4 left-4 z-30 flex w-56 flex-col rounded-lg border border-zinc-200 bg-white/95 shadow-lg backdrop-blur-sm dark:border-zinc-700 dark:bg-zinc-800/95">
+    <div
+      className="absolute z-30 flex w-56 flex-col rounded-lg border border-zinc-200 bg-white shadow-lg dark:border-zinc-700 dark:bg-zinc-800"
+      style={{ left, bottom }}
+    >
       <div className="flex items-center justify-between border-b border-zinc-200 px-3 py-2 dark:border-zinc-700">
-        <span className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">Layers</span>
-        <button onClick={onClose} className="p-0.5 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300">
+        <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Layers</span>
+        <button onClick={onClose} aria-label="Close layers" className="flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-700 dark:hover:text-zinc-200">
           <TbX size={14} />
         </button>
       </div>

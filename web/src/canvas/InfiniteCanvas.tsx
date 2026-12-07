@@ -7,6 +7,10 @@ import type Konva from "konva";
 KonvaLib.dragButtons = [0];
 import { useCanvas } from "./CanvasProvider";
 import { ImageNode } from "./ImageNode";
+import { MediaNode } from "./MediaNode";
+import { MeshNode } from "./MeshNode";
+import { isLowResEnough } from "./imageVariant";
+import { refitToAspect } from "./mediaLayout";
 import { TextNode } from "./TextNode";
 import { FrameNode } from "./FrameNode";
 import { ShapeNode } from "./ShapeNode";
@@ -20,7 +24,7 @@ import { useCanvasDrag } from "./infinite/useCanvasDrag";
 import { useSpaceKey, useCanvasInteractions } from "./infinite/useCanvasInteractions";
 import type { Props } from "./infinite/types";
 
-export function InfiniteCanvas({ width, height, apiBaseUrl, locked = false, onContextMenu, onNodeDblClick, editingNodeId, onDragDelta, onStageRef, drawColor = "#1e293b", drawWidth = 3, onConnectorSelect, selectedConnectorId }: Props) {
+export function InfiniteCanvas({ width, height, apiBaseUrl, locked = false, onContextMenu, onEmptyContextMenu, onEmptyDblClick, onNodeDblClick, editingNodeId, onDragDelta, onStageRef, drawColor = "#1e293b", drawWidth = 3, onConnectorSelect, selectedConnectorId, playingNodeId, orbitingNodeId }: Props) {
   const { state, dispatch } = useCanvas();
   const stageRef = useRef<Konva.Stage>(null);
   const trRef = useRef<Konva.Transformer>(null);
@@ -252,6 +256,23 @@ export function InfiniteCanvas({ width, height, apiBaseUrl, locked = false, onCo
   // Detect dark mode
   const isDark = document.documentElement.classList.contains("dark");
 
+  // A video reports its real dimensions once its metadata loads. Adopt that
+  // aspect ratio (keeping the node's on-canvas area) the first time it differs.
+  const handleMediaNaturalSize = useCallback((nodeId: string, naturalWidth: number, naturalHeight: number) => {
+    const current = stateRef.current.nodes.find((n) => n.id === nodeId);
+    if (!current) return;
+    if (current.naturalWidth === naturalWidth && current.naturalHeight === naturalHeight) return;
+    const next = refitToAspect(current, naturalWidth, naturalHeight);
+    dispatch({
+      type: "UPDATE_NODE",
+      id: nodeId,
+      // Metadata catching up is not a user edit: keep it out of undo history.
+      transient: true,
+      updates: { naturalWidth, naturalHeight, width: next.width, height: next.height },
+    });
+  }, [dispatch]);
+  const pixelRatio = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+
   // Scene functions
   const gridSceneFunc = useGridSceneFunc(vx, vy, scale, width, height, isDark);
   const dropTargetSceneFunc = useDropTargetSceneFunc(dropTargetRectRef);
@@ -281,6 +302,14 @@ export function InfiniteCanvas({ width, height, apiBaseUrl, locked = false, onCo
       onMouseMove={handleMouseMove}
       onMouseUp={handleMouseUp}
       onClick={handleStageClick}
+      onContextMenu={(e) => {
+        if (e.target !== e.target.getStage()) return;
+        e.evt.preventDefault();
+        if (!locked) onEmptyContextMenu?.({ x: e.evt.clientX, y: e.evt.clientY });
+      }}
+      onDblClick={(e) => {
+        if (e.target === e.target.getStage() && e.evt.button === 0 && !locked) onEmptyDblClick?.();
+      }}
       style={{ cursor: spaceHeld || isPanning.current ? "grab" : isMarquee.current ? "crosshair" : "default" }}
     >
       {/* Grid dots layer */}
@@ -407,11 +436,28 @@ export function InfiniteCanvas({ width, height, apiBaseUrl, locked = false, onCo
           if (node.type === "drawing") {
             return <DrawingNode key={node.id} {...commonProps} />;
           }
+          // A video/audio result that is still generating has nothing to play
+          // yet: ImageNode draws its loading skeleton like any other.
+          if ((node.type === "video" || node.type === "audio") && !node.loadingStatus) {
+            return (
+              <MediaNode
+                key={node.id}
+                {...commonProps}
+                apiBaseUrl={apiBaseUrl}
+                isPlaying={playingNodeId === node.id}
+                onNaturalSize={handleMediaNaturalSize}
+              />
+            );
+          }
+          if (node.type === "mesh" && !node.loadingStatus) {
+            return <MeshNode key={node.id} {...commonProps} apiBaseUrl={apiBaseUrl} isOrbiting={orbitingNodeId === node.id} />;
+          }
           return (
             <ImageNode
               key={node.id}
               {...commonProps}
               apiBaseUrl={apiBaseUrl}
+              lowRes={isLowResEnough(node, scale, pixelRatio)}
             />
           );
         })}

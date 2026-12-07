@@ -3,6 +3,7 @@ import { Group, Rect, Text } from "react-konva";
 import { KonvaLockIcon } from "./KonvaLockIcon";
 import type Konva from "konva";
 import type { CanvasNode, CanvasEditMode } from "./types";
+import { canvasFontFamily } from "../lib/uiFont";
 
 const TITLE_BAR_HEIGHT = 32;
 const TITLE_FONT_SIZE = 13;
@@ -138,7 +139,7 @@ export const FrameNode = memo(function FrameNode({
         y={(TITLE_BAR_HEIGHT - TITLE_FONT_SIZE) / 2 - 1}
         text={node.collapsed ? "▸" : "▾"}
         fontSize={TITLE_FONT_SIZE}
-        fontFamily="Azeret Mono Variable"
+        fontFamily={canvasFontFamily()}
         fontStyle="bold"
         fill={titleColor}
         onClick={(e) => {
@@ -154,7 +155,7 @@ export const FrameNode = memo(function FrameNode({
         width={node.width - TITLE_PADDING * 2 - 14}
         text={title}
         fontSize={TITLE_FONT_SIZE}
-        fontFamily="Azeret Mono Variable"
+        fontFamily={canvasFontFamily()}
         fontStyle="bold"
         fill={titleColor}
         ellipsis={true}

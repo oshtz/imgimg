@@ -496,7 +496,7 @@ export function CompareView({
             type="button"
             onClick={handleCompare}
             disabled={!canCompare}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-black disabled:cursor-not-allowed disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 px-3 py-1.5 text-xs font-medium text-white"
           >
             {isComparing ? (
               <TbLoader2 className="h-3.5 w-3.5 animate-spin" />

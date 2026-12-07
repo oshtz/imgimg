@@ -119,7 +119,7 @@ export function FeatureWorkflowsSection({ apiBaseUrl }: FeatureWorkflowsSectionP
         type="button"
         onClick={() => void handleSave()}
         disabled={saving || !hasChanges}
-        className="inline-flex items-center gap-2 rounded-lg bg-zinc-800 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-zinc-700 disabled:opacity-50 dark:bg-zinc-200 dark:text-zinc-900 dark:hover:bg-zinc-300"
+        className="inline-flex items-center gap-2 rounded-lg bg-zinc-900 hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 px-4 py-2 text-sm font-medium text-white transition-colors"
       >
         {saving && <TbLoader2 className="h-3.5 w-3.5 animate-spin" />}
         {saving ? "Saving..." : "Save"}

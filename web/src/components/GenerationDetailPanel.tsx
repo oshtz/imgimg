@@ -603,7 +603,7 @@ export function GenerationDetailPanel(props: {
                 <button
                   type="button"
                   onClick={() => props.onGenerateAgain(generation)}
-                  className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-zinc-900 px-3 py-2 text-xs font-medium text-white transition-colors hover:bg-zinc-800 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
+                  className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-zinc-900 hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 px-3 py-2 text-xs font-medium text-white transition-colors"
                   disabled={props.loading}
                 >
                   <TbRefresh className="h-3.5 w-3.5" />
@@ -1113,7 +1113,7 @@ export function GenerationDetailPanel(props: {
                   }
                 }}
                 disabled={!hasValidOutpaintParams || props.loading}
-                className="flex-1 rounded-lg bg-zinc-600 px-4 py-2 text-sm text-white hover:bg-zinc-700 disabled:opacity-50 disabled:cursor-not-allowed"
+                className="flex-1 rounded-lg bg-zinc-900 hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 px-4 py-2 text-sm text-white"
               >
                 Expand Image
               </button>
@@ -1307,7 +1307,7 @@ export function GenerationDetailPanel(props: {
                       }
                     }}
                     disabled={props.loading}
-                    className="flex-1 rounded-lg bg-zinc-600 px-4 py-2 text-sm text-white hover:bg-zinc-700 disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="flex-1 rounded-lg bg-zinc-900 hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 px-4 py-2 text-sm text-white"
                   >
                     Run Inpaint
                   </button>
@@ -1368,7 +1368,7 @@ export function GenerationDetailPanel(props: {
                   setRegenPromptOpen(false);
                 }}
                 disabled={props.loading}
-                className="flex-1 rounded-lg bg-zinc-600 px-3 py-2 text-xs font-medium text-white hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-60"
+                className="flex-1 rounded-lg bg-zinc-900 hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 px-3 py-2 text-xs font-medium text-white"
               >
                 Regenerate
               </button>

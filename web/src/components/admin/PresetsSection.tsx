@@ -312,7 +312,7 @@ export function PresetsSection({ apiBaseUrl }: PresetsSectionProps) {
         <button
           type="button"
           onClick={() => void loadPresets()}
-          className="mt-4 inline-flex items-center gap-2 rounded-lg bg-zinc-600 px-4 py-2 text-sm font-medium text-white hover:bg-zinc-700"
+          className="mt-4 inline-flex items-center gap-2 rounded-lg bg-zinc-900 hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 px-4 py-2 text-sm font-medium text-white"
         >
           <TbRefresh className="h-4 w-4" />
           Retry
@@ -405,9 +405,7 @@ export function PresetsSection({ apiBaseUrl }: PresetsSectionProps) {
           disabled={saving || !!editingPreset}
           className={[
             "inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium",
-            "bg-zinc-600 text-white",
-            "hover:bg-zinc-700",
-            "disabled:cursor-not-allowed disabled:opacity-50",
+            "bg-zinc-900 hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 text-white",
           ].join(" ")}
         >
           <TbPlus className="h-4 w-4" />
@@ -616,9 +614,7 @@ export function PresetsSection({ apiBaseUrl }: PresetsSectionProps) {
                 disabled={saving || !editingPreset.name.trim()}
                 className={[
                   "inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm font-medium",
-                  "bg-zinc-600 text-white",
-                  "hover:bg-zinc-700",
-                  "disabled:cursor-not-allowed disabled:opacity-50",
+                  "bg-zinc-900 hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 text-white",
                 ].join(" ")}
               >
                 {saving ? (

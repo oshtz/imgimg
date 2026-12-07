@@ -180,3 +180,65 @@ describe("validatePersistedCanvasState", () => {
     expect(result?.nodes[0].stickyColor).toBeUndefined();
   });
 });
+
+describe("validatePersistedCanvasState — media nodes", () => {
+  const base = { x: 0, y: 0, width: 320, height: 180, naturalWidth: 320, naturalHeight: 180, zIndex: 1 };
+
+  it("keeps video and audio nodes with their captions and titles", () => {
+    const state = validatePersistedCanvasState({
+      nodes: [
+        { ...base, id: "v", type: "video", src: "/storage/a.mp4", caption: "Take 2", prompt: "a wave" },
+        { ...base, id: "a", type: "audio", src: "/storage/a.mp3", title: "Voice over" },
+        { ...base, id: "i", type: "image", src: "/storage/a.png", caption: "flux-pro · red" },
+      ],
+      chatMessages: [],
+      nextZIndex: 4,
+    });
+    expect(state).not.toBeNull();
+    const [video, audio, image] = state!.nodes;
+    expect(video).toMatchObject({ type: "video", caption: "Take 2", prompt: "a wave" });
+    expect(audio).toMatchObject({ type: "audio", title: "Voice over" });
+    expect(image!.caption).toBe("flux-pro · red");
+  });
+
+  it("drops a caption that is not text and an unknown node type", () => {
+    const state = validatePersistedCanvasState({
+      nodes: [{ ...base, id: "x", type: "hologram", caption: 42 }],
+      chatMessages: [],
+      nextZIndex: 2,
+    });
+    expect(state!.nodes[0]!.type).toBeUndefined();
+    expect(state!.nodes[0]!.caption).toBeUndefined();
+  });
+});
+
+describe("3D model items", () => {
+  const base = { id: "m1", type: "mesh", src: "asset://x/import.glb", x: 0, y: 0, width: 360, height: 360, naturalWidth: 360, naturalHeight: 360, zIndex: 1, title: "chair" };
+  const load = (node: Record<string, unknown>) =>
+    validatePersistedCanvasState({ nodes: [node], chatMessages: [], chatWorkflowId: null, nextZIndex: 2, connectors: [] })?.nodes[0];
+
+  it("survive a save and load with their view, light and orientation", () => {
+    const node = load({ ...base, meshView: { yaw: 120, pitch: 10, lens: 50 }, meshLight: { azimuth: 90, elevation: 40, intensity: 1.5 }, meshOrientation: 3 });
+    expect(node).toMatchObject({ type: "mesh", title: "chair", meshView: { yaw: 120, pitch: 10, lens: 50 }, meshLight: { azimuth: 90, elevation: 40, intensity: 1.5 }, meshOrientation: 3 });
+  });
+
+  it("stay isometric when nothing was stored", () => {
+    const node = load(base);
+    expect(node?.type).toBe("mesh");
+    expect(node?.meshView).toBeUndefined();
+    expect(node?.meshOrientation).toBeUndefined();
+  });
+
+  it("have damaged values clamped rather than trusted", () => {
+    const node = load({ ...base, meshView: { yaw: 1e9, pitch: 500, lens: "fisheye" }, meshLight: { intensity: -5 }, meshOrientation: 42 });
+    expect(node?.meshView).toMatchObject({ pitch: 85, lens: "iso" });
+    expect(Math.abs(node!.meshView!.yaw)).toBeLessThanOrEqual(180);
+    expect(node?.meshLight?.intensity).toBe(0.2);
+    expect(node?.meshOrientation).toBeUndefined();
+  });
+
+  it("do not put 3D fields on other kinds of item", () => {
+    const node = load({ ...base, type: "image", meshView: { yaw: 1, pitch: 2, lens: 50 } });
+    expect(node?.meshView).toBeUndefined();
+  });
+});

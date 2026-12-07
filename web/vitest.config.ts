@@ -16,6 +16,10 @@ export default defineConfig({
         "src/**/types.ts",
         "src/api.ts",
         "src/components/preferences.ts",
+        // These draw with WebGL, which the test environment does not have.
+        // Their logic lives in meshView, meshModel and meshStills, which are tested.
+        "src/canvas/mesh/meshStage.ts",
+        "src/canvas/mesh/meshEngine.ts",
       ],
       reporter: ["text", "json-summary"],
       thresholds: {

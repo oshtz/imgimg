@@ -89,3 +89,90 @@ describe("validateCanvasAgentToolArgs", () => {
     });
   });
 });
+
+describe("validateCanvasAgentToolArgs — generation tools", () => {
+  const base = { x: 0, y: 0, width: 100, height: 100, naturalWidth: 100, naturalHeight: 100, zIndex: 1 };
+  const richNodes = [
+    { ...base, id: "img", src: "a.png" },
+    { ...base, id: "img2", src: "b.png", type: "image" },
+    { ...base, id: "pending", loadingStatus: "running" },
+    { ...base, id: "vid", type: "video", src: "v.mp4" },
+    { ...base, id: "note", type: "text", text: "hello" },
+    { ...base, id: "empty" },
+  ] as CanvasNode[];
+  const context = { workflows, nodes: richNodes };
+
+  it("lists the tools that need approval", async () => {
+    const { GENERATION_TOOL_NAMES } = await import("../agentTools");
+    expect([...GENERATION_TOOL_NAMES].sort()).toEqual(["apply_tool", "edit_image", "generate_image", "generate_video"]);
+  });
+
+  it("accepts edit_image on loaded images and de-duplicates ids", () => {
+    const result = validateCanvasAgentToolArgs(
+      "edit_image",
+      { node_ids: ["img", "img2", "img"], instruction: "  make it night  ", aspect_ratio: "16:9" },
+      context,
+    );
+    expect(result).toEqual({ ok: true, value: { node_ids: ["img", "img2"], instruction: "make it night", aspect_ratio: "16:9" } });
+    expect(validateCanvasAgentToolArgs("edit_image", { node_ids: ["img"], instruction: "x" }, context)).toEqual({
+      ok: true,
+      value: { node_ids: ["img"], instruction: "x" },
+    });
+  });
+
+  it("rejects edit_image with unusable inputs", () => {
+    const fail = (args: Record<string, unknown>) => {
+      const result = validateCanvasAgentToolArgs("edit_image", args, context);
+      return result.ok ? "ok" : result.error;
+    };
+    expect(fail({ instruction: "x" })).toMatch(/requires node_ids/);
+    expect(fail({ node_ids: ["ghost"], instruction: "x" })).toMatch(/does not exist/);
+    expect(fail({ node_ids: ["pending"], instruction: "x" })).toMatch(/still generating/);
+    expect(fail({ node_ids: ["vid"], instruction: "x" })).toMatch(/is a video, not an image/);
+    expect(fail({ node_ids: ["empty"], instruction: "x" })).toMatch(/has no image/);
+    expect(fail({ node_ids: ["img"] })).toMatch(/requires instruction/);
+    expect(fail({ node_ids: ["img"], instruction: "x", aspect_ratio: "7:13" })).toMatch(/aspect_ratio is invalid/);
+  });
+
+  it("validates apply_tool against the node kind and known variants", () => {
+    expect(
+      validateCanvasAgentToolArgs("apply_tool", { node_id: "img", tool_id: "relight", variant_ids: ["studio", "bogus"] }, context),
+    ).toEqual({ ok: true, value: { node_id: "img", tool_id: "relight", variant_ids: ["studio"] } });
+    expect(validateCanvasAgentToolArgs("apply_tool", { node_id: "vid", tool_id: "extend" }, context)).toEqual({
+      ok: true,
+      value: { node_id: "vid", tool_id: "extend" },
+    });
+
+    const fail = (args: Record<string, unknown>) => {
+      const result = validateCanvasAgentToolArgs("apply_tool", args, context);
+      return result.ok ? "ok" : result.error;
+    };
+    expect(fail({ tool_id: "relight" })).toMatch(/requires node_id/);
+    expect(fail({ node_id: "img", tool_id: "teleport" })).toMatch(/tool_id is invalid: teleport/);
+    expect(fail({ node_id: "img" })).toMatch(/tool_id is invalid: \(missing\)/);
+    expect(fail({ node_id: "ghost", tool_id: "relight" })).toMatch(/does not exist/);
+    expect(fail({ node_id: "pending", tool_id: "relight" })).toMatch(/still generating/);
+    expect(fail({ node_id: "vid", tool_id: "relight" })).toMatch(/Relight needs an image node/);
+    expect(fail({ node_id: "img", tool_id: "extend" })).toMatch(/Extend video needs a video node/);
+    expect(fail({ node_id: "note", tool_id: "relight" })).toMatch(/needs an image node/);
+  });
+
+  it("validates generate_video", () => {
+    expect(validateCanvasAgentToolArgs("generate_video", { prompt: "a wave", aspect_ratio: "9:16" }, context)).toEqual({
+      ok: true,
+      value: { prompt: "a wave", aspect_ratio: "9:16" },
+    });
+    expect(validateCanvasAgentToolArgs("generate_video", { prompt: "go", reference_node_id: "img" }, context)).toEqual({
+      ok: true,
+      value: { prompt: "go", reference_node_id: "img" },
+    });
+    const fail = (args: Record<string, unknown>) => {
+      const result = validateCanvasAgentToolArgs("generate_video", args, context);
+      return result.ok ? "ok" : result.error;
+    };
+    expect(fail({})).toMatch(/requires prompt/);
+    expect(fail({ prompt: "go", reference_node_id: "vid" })).toMatch(/is a video, not an image/);
+    expect(fail({ prompt: "go", reference_node_id: "ghost" })).toMatch(/does not exist/);
+    expect(fail({ prompt: "go", aspect_ratio: "nope" })).toMatch(/aspect_ratio is invalid/);
+  });
+});
