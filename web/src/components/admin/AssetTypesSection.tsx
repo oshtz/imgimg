@@ -214,7 +214,7 @@ export function AssetTypesSection({ apiBaseUrl }: AssetTypesSectionProps) {
         <button
           type="button"
           onClick={() => void loadTypes()}
-          className="mt-4 px-4 py-2 text-sm font-medium rounded-lg bg-zinc-600 text-white hover:bg-zinc-700"
+          className="mt-4 px-4 py-2 text-sm font-medium rounded-lg bg-zinc-900 hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 text-white"
         >
           Retry
         </button>
@@ -240,9 +240,8 @@ export function AssetTypesSection({ apiBaseUrl }: AssetTypesSectionProps) {
           disabled={isFormOpen}
           className={[
             "inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium",
-            "bg-zinc-600 text-white hover:bg-zinc-700",
+            "bg-zinc-900 hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 text-white",
             "focus:outline-hidden focus:ring-2 focus:ring-zinc-500",
-            "disabled:opacity-50 disabled:cursor-not-allowed",
           ].join(" ")}
         >
           <TbPlus className="h-4 w-4" />
@@ -581,9 +580,8 @@ export function AssetTypesSection({ apiBaseUrl }: AssetTypesSectionProps) {
                 disabled={saving || !form.id.trim() || !form.displayName.trim()}
                 className={[
                   "rounded-lg px-4 py-2 text-sm font-medium",
-                  "bg-zinc-600 text-white hover:bg-zinc-700",
+                  "bg-zinc-900 hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 text-white",
                   "focus:outline-hidden focus:ring-2 focus:ring-zinc-500",
-                  "disabled:opacity-50 disabled:cursor-not-allowed",
                 ].join(" ")}
               >
                 {saving ? "Saving..." : editingType ? "Update" : "Create"}

@@ -9,6 +9,16 @@ type Params = {
   dispatch: (action: any) => void;
 };
 
+/**
+ * The engine actually in use: the wanted one when its provider is connected,
+ * otherwise the first that is. With nothing connected the wanted one stands,
+ * so the panel can say what is missing.
+ */
+export function resolveActiveEngine(wanted: string, available: readonly string[]): string {
+  if (available.length === 0 || available.includes(wanted)) return wanted;
+  return available[0]!;
+}
+
 export function useEngineSelection({
   workflows,
   canvasWorkflowId,
@@ -16,9 +26,6 @@ export function useEngineSelection({
   providerStatus,
   dispatch,
 }: Params) {
-  const defaultEngine: string = workflows.find((w) => w.id === canvasWorkflowId)?.engine ?? "comfyui";
-  const activeEngine: string = activeEngineFromState ?? defaultEngine;
-
   const setActiveEngine = useCallback((engine: string) => {
     dispatch({ type: "SET_ENGINE", engine });
   }, [dispatch]);
@@ -41,6 +48,11 @@ export function useEngineSelection({
     };
     return all.filter((e) => engineProviderMap[e] !== false);
   }, [workflows, providerStatus]);
+
+  const activeEngine = resolveActiveEngine(
+    activeEngineFromState ?? workflows.find((w) => w.id === canvasWorkflowId)?.engine ?? "comfyui",
+    availableEngines,
+  );
 
   // Resolve current engine -> workflow ID
   const activeWorkflowId = useMemo(() => {

@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { TbDice, TbWand, TbSparkles, TbBolt } from "react-icons/tb";
+import { useKeepInView } from "./useKeepInView";
 
 export type ExploreMode = "seed" | "mutate";
 
@@ -28,7 +29,7 @@ export function ExplorePopover({ anchorX, anchorY, above, onExplore, onQuickExpl
   const [mode, setMode] = useState<ExploreMode>("seed");
   const [count, setCount] = useState(4);
   const [creativity, setCreativity] = useState(0.5);
-  const popoverRef = useRef<HTMLDivElement>(null);
+  const { ref: popoverRef, style: keepInView } = useKeepInView<HTMLDivElement>();
 
   // Close on click outside
   useEffect(() => {
@@ -64,12 +65,13 @@ export function ExplorePopover({ anchorX, anchorY, above, onExplore, onQuickExpl
   return (
     <div
       ref={popoverRef}
-      className={`pointer-events-auto absolute z-40 w-64 rounded-xl border border-zinc-200 bg-white p-3 shadow-lg dark:border-zinc-700 dark:bg-zinc-800 ${above ? "-translate-y-full" : ""}`}
-      style={{ left: anchorX, top: anchorY, transform: `translateX(-50%)${above ? " translateY(-100%)" : ""}` }}
+      className={`pointer-events-auto absolute z-40 w-64 rounded-lg border border-zinc-200 bg-white p-3 shadow-lg dark:border-zinc-700 dark:bg-zinc-800`}
+      // The transform alone lifts it above the anchor: a translate class as well would lift it twice.
+      style={{ ...keepInView, left: anchorX, top: anchorY, transform: `translateX(-50%)${above ? " translateY(-100%)" : ""}` }}
     >
       {/* Header */}
       <div className="mb-2.5 text-xs font-semibold text-zinc-500 dark:text-zinc-400">
-        Explore Variations
+        Explore variations
       </div>
 
       {/* Mode selection */}
@@ -79,24 +81,24 @@ export function ExplorePopover({ anchorX, anchorY, above, onExplore, onQuickExpl
           className={[
             "flex flex-1 flex-col items-center gap-1 rounded-lg border px-2 py-2 text-xs font-medium transition-colors",
             mode === "seed"
-              ? "border-zinc-400 bg-zinc-100 text-zinc-700 dark:border-zinc-500 dark:bg-zinc-900/20 dark:text-zinc-400"
-              : "border-zinc-200 text-zinc-600 hover:border-zinc-300 hover:bg-zinc-50 dark:border-zinc-600 dark:text-zinc-400 dark:hover:border-zinc-500 dark:hover:bg-zinc-700/50",
+              ? "border-transparent bg-zinc-100 text-zinc-900 dark:bg-zinc-700 dark:text-zinc-100"
+              : "border-transparent text-zinc-600 hover:bg-zinc-50 dark:text-zinc-400 dark:hover:bg-zinc-700/50",
           ].join(" ")}
         >
           <TbDice size={18} />
-          Seed Vary
+          Vary seed
         </button>
         <button
           onClick={() => setMode("mutate")}
           className={[
             "flex flex-1 flex-col items-center gap-1 rounded-lg border px-2 py-2 text-xs font-medium transition-colors",
             mode === "mutate"
-              ? "border-zinc-400 bg-zinc-100 text-zinc-700 dark:border-zinc-500 dark:bg-zinc-900/20 dark:text-zinc-400"
-              : "border-zinc-200 text-zinc-600 hover:border-zinc-300 hover:bg-zinc-50 dark:border-zinc-600 dark:text-zinc-400 dark:hover:border-zinc-500 dark:hover:bg-zinc-700/50",
+              ? "border-transparent bg-zinc-100 text-zinc-900 dark:bg-zinc-700 dark:text-zinc-100"
+              : "border-transparent text-zinc-600 hover:bg-zinc-50 dark:text-zinc-400 dark:hover:bg-zinc-700/50",
           ].join(" ")}
         >
           <TbWand size={18} />
-          Prompt Mutate
+          Mutate prompt
         </button>
       </div>
 
@@ -134,8 +136,8 @@ export function ExplorePopover({ anchorX, anchorY, above, onExplore, onQuickExpl
               className={[
                 "flex-1 rounded-lg py-1 text-xs font-medium transition-colors",
                 count === n
-                  ? "bg-zinc-200 text-zinc-700 dark:bg-zinc-900/30 dark:text-zinc-400"
-                  : "bg-zinc-100 text-zinc-500 hover:bg-zinc-200 dark:bg-zinc-700 dark:text-zinc-400 dark:hover:bg-zinc-600",
+                  ? "bg-zinc-100 text-zinc-900 dark:bg-zinc-700 dark:text-zinc-100"
+                  : "text-zinc-500 hover:bg-zinc-50 dark:text-zinc-400 dark:hover:bg-zinc-700/50",
               ].join(" ")}
             >
               {n}
@@ -147,7 +149,7 @@ export function ExplorePopover({ anchorX, anchorY, above, onExplore, onQuickExpl
       {/* Explore button */}
       <button
         onClick={handleExplore}
-        className="mb-2 flex w-full items-center justify-center gap-1.5 rounded-lg bg-zinc-600 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-zinc-700 dark:bg-zinc-500 dark:hover:bg-zinc-600"
+        className="mb-2 flex w-full items-center justify-center gap-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 px-3 py-2 text-xs font-semibold text-white transition-colors"
       >
         <TbSparkles size={14} />
         Explore

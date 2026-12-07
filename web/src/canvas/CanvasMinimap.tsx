@@ -1,7 +1,7 @@
 import { useRef, useEffect, useCallback, useState } from "react";
 import { useCanvas } from "./CanvasProvider";
+import { MINIMAP_WIDTH } from "./workspace/overlayLayout";
 
-const MINIMAP_WIDTH = 200;
 const MINIMAP_HEIGHT = 140;
 const PADDING = 20; // content padding inside minimap
 
@@ -10,9 +10,12 @@ type Props = {
   containerWidth: number;
   /** Full canvas container height in screen px */
   containerHeight: number;
+  /** Position from the bottom-left corner of the canvas. */
+  left?: number;
+  bottom?: number;
 };
 
-export function CanvasMinimap({ containerWidth, containerHeight }: Props) {
+export function CanvasMinimap({ containerWidth, containerHeight, left = 16, bottom = 16 }: Props) {
   const { state, dispatch } = useCanvas();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [dragging, setDragging] = useState(false);
@@ -223,7 +226,10 @@ export function CanvasMinimap({ containerWidth, containerHeight }: Props) {
   }, [dragging, state.viewport.scale, computeBounds, dispatch]);
 
   return (
-    <div className="absolute bottom-4 left-4 z-20 overflow-hidden rounded-lg border border-zinc-200 shadow-lg dark:border-zinc-700">
+    <div
+      className="absolute z-20 overflow-hidden rounded-lg border border-zinc-200 shadow-lg dark:border-zinc-700"
+      style={{ left, bottom }}
+    >
       <canvas
         ref={canvasRef}
         width={MINIMAP_WIDTH}

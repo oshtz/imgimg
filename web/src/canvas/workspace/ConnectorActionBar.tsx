@@ -1,3 +1,4 @@
+import { TbTrash } from "react-icons/tb";
 type Viewport = { x: number; y: number; scale: number };
 
 type Connector = {
@@ -42,7 +43,7 @@ export function ConnectorActionBar({ connector, fromNode, toNode, viewport, disp
 
   return (
     <div
-      className="absolute z-30 flex items-center gap-1 rounded-lg border border-zinc-200 bg-white/90 px-2 py-1 shadow-lg backdrop-blur-sm dark:border-zinc-700 dark:bg-zinc-800/90"
+      className="absolute z-30 flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-1.5 py-0.5 shadow-lg dark:border-zinc-700 dark:bg-zinc-800"
       style={{ left: screenX, top: screenY, transform: "translateX(-50%)" }}
     >
       {CONN_COLORS.map((c) => (
@@ -58,29 +59,27 @@ export function ConnectorActionBar({ connector, fromNode, toNode, viewport, disp
           title={c.label}
         />
       ))}
-      <div className="mx-1 h-4 w-px bg-zinc-300 dark:bg-zinc-600" />
+      <div className="mx-1 h-4 w-px bg-zinc-200 dark:bg-zinc-700" />
       <button
         onClick={() => dispatch({ type: "UPDATE_CONNECTOR", id: connector.id, updates: { arrowEnd: connector.arrowEnd === false ? true : false } })}
         className={[
-          "rounded px-1.5 py-0.5 text-xs font-medium transition-colors",
-          connector.arrowEnd !== false
-            ? "bg-zinc-200 text-zinc-700 dark:bg-zinc-900/40 dark:text-zinc-400"
-            : "bg-zinc-100 text-zinc-500 dark:bg-zinc-700 dark:text-zinc-400",
+          "rounded-md p-1.5 text-xs font-medium text-zinc-600 transition-colors hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-700",
         ].join(" ")}
         title="Toggle arrowhead"
       >
         {connector.arrowEnd !== false ? "Arrow" : "Line"}
       </button>
-      <div className="mx-1 h-4 w-px bg-zinc-300 dark:bg-zinc-600" />
+      <div className="mx-1 h-4 w-px bg-zinc-200 dark:bg-zinc-700" />
       <button
         onClick={() => {
           dispatch({ type: "REMOVE_CONNECTOR", id: connector.id });
           onDeselect();
         }}
-        className="rounded p-0.5 text-zinc-400 transition-colors hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-900/20 dark:hover:text-red-400"
+        className="rounded-md p-1.5 text-red-600 transition-colors hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/20"
         title="Delete connector"
+        aria-label="Delete connector"
       >
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /></svg>
+        <TbTrash size={15} />
       </button>
     </div>
   );

@@ -1,0 +1,26 @@
+{
+  "meta": {
+    "defaultAssetType": "mesh",
+    "description": "Turn an image into a 3D model using any FAL 3D model",
+    "dynamicModel": true,
+    "engine": "fal",
+    "label": "FAL 3D",
+    "maxImageInputs": 1,
+    "outputMode": "single_mesh",
+    "promptRequired": false,
+    "requiresImageInput": true,
+    "supportsImageInput": true,
+    "ui": {
+      "aspectRatio": false,
+      "batchSize": false
+    },
+    "workflow_id": "fal-3d"
+  },
+  "prompt": {
+    "template": {
+      "prompt": "__PROMPT__",
+      "seed": "__SEED__"
+    },
+    "type": "fal"
+  }
+}

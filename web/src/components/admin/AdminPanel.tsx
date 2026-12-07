@@ -1,5 +1,5 @@
 ﻿import { useState, useEffect, useCallback } from "react";
-import { TbX, TbKey, TbFileCode, TbCategory, TbPuzzle, TbPhoto, TbClock, TbAdjustments, TbRobot, TbSparkles, TbRocket, TbTool, TbInfoCircle } from "react-icons/tb";
+import { TbX, TbKey, TbFileCode, TbCategory, TbPuzzle, TbPhoto, TbClock, TbAdjustments, TbRobot, TbSparkles, TbRocket, TbTool, TbInfoCircle, TbPlugConnected } from "react-icons/tb";
 import { ApiKeysSection } from "./ApiKeysSection";
 import { WorkflowsSection } from "./WorkflowsSection";
 import { AssetTypesSection } from "./AssetTypesSection";
@@ -9,44 +9,30 @@ import { GenerationsSection } from "./GenerationsSection";
 import { CanvasAgentSection } from "./CanvasAgentSection";
 import { PromptEnhancerSection } from "./PromptEnhancerSection";
 import { FeatureWorkflowsSection } from "./FeatureWorkflowsSection";
+import { McpSection } from "./McpSection";
+import { applyUiFont, loadUiFont, saveUiFont, type UiFont } from "../../lib/uiFont";
+import { SETTINGS_NAV, type SettingsTab } from "./settingsNav";
 import type { ApiBaseUrl } from "../../api";
 import { getAppInfo, type AppInfo } from "../../tauri-api";
 import type { ThemePreference, WidthPreference, CardSize, CardThumbnailMode, PromptPosition } from "../preferences";
 
-export type SettingsTab =
-  | "getting-started"
-  | "about"
-  | "api-keys"
-  | "workflows"
-  | "canvas-agent"
-  | "prompt-enhancer"
-  | "asset-types"
-  | "loras"
-  | "presets"
-  | "feature-workflows"
-  | "history"
-  | "preferences";
+export type { SettingsTab } from "./settingsNav";
 
-interface SettingsNavItem {
-  id: SettingsTab;
-  label: string;
-  icon: typeof TbKey;
-}
-
-const navItems: SettingsNavItem[] = [
-  { id: "getting-started", label: "Getting Started", icon: TbRocket },
-  { id: "preferences", label: "Preferences", icon: TbAdjustments },
-  { id: "about", label: "About", icon: TbInfoCircle },
-  { id: "api-keys", label: "API Keys", icon: TbKey },
-  { id: "workflows", label: "Workflows", icon: TbFileCode },
-  { id: "feature-workflows", label: "Feature Workflows", icon: TbTool },
-  { id: "canvas-agent", label: "Canvas Agent", icon: TbRobot },
-  { id: "prompt-enhancer", label: "Prompt Enhancer", icon: TbSparkles },
-  { id: "asset-types", label: "Asset Types", icon: TbCategory },
-  { id: "loras", label: "LoRAs", icon: TbPuzzle },
-  { id: "presets", label: "Presets", icon: TbPhoto },
-  { id: "history", label: "History", icon: TbClock },
-];
+const NAV_ICONS: Record<SettingsTab, typeof TbKey> = {
+  "getting-started": TbRocket,
+  preferences: TbAdjustments,
+  about: TbInfoCircle,
+  "api-keys": TbKey,
+  workflows: TbFileCode,
+  "feature-workflows": TbTool,
+  "canvas-agent": TbRobot,
+  "prompt-enhancer": TbSparkles,
+  "asset-types": TbCategory,
+  loras: TbPuzzle,
+  presets: TbPhoto,
+  history: TbClock,
+  connect: TbPlugConnected,
+};
 
 interface AdminPanelProps {
   isOpen: boolean;
@@ -80,8 +66,8 @@ function SegmentedOption(props: {
       className={[
         "inline-flex items-center justify-center rounded-lg px-4 py-2 text-sm font-medium transition-colors",
         props.selected
-          ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950"
-          : "text-zinc-500 hover:bg-zinc-100 hover:text-zinc-700 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200",
+          ? "bg-zinc-100 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100"
+          : "text-zinc-500 hover:bg-zinc-50 hover:text-zinc-700 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-200",
       ].join(" ")}
       onClick={props.onClick}
       aria-pressed={props.selected}
@@ -153,7 +139,7 @@ function GettingStartedSection(props: {
         <button
           type="button"
           onClick={props.onNavigateToKeys}
-          className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
+          className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
         >
           Manage API Keys
         </button>
@@ -180,7 +166,7 @@ function AboutSection() {
         <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">Version and release information</p>
       </div>
 
-      <div className="divide-y divide-zinc-100 rounded-xl border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
+      <div className="divide-y divide-zinc-100 rounded-lg border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
         <div className="flex items-center justify-between px-4 py-3">
           <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100">App</span>
           <span className="text-sm text-zinc-700 dark:text-zinc-300">{appInfo?.name ?? "imgimg"}</span>
@@ -195,7 +181,7 @@ function AboutSection() {
         </div>
       </div>
 
-      <div className="rounded-xl border border-zinc-200 p-4 dark:border-zinc-800">
+      <div className="rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
         <h3 className="text-sm font-medium text-zinc-900 dark:text-zinc-100">Updates</h3>
         <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
           Updates are distributed as signed release artifacts. Download and install them from GitHub Releases.
@@ -219,6 +205,13 @@ function PreferencesSection(props: {
   promptPosition: PromptPosition;
   onPromptPositionChange: (next: PromptPosition) => void;
 }) {
+  const [uiFont, setUiFont] = useState<UiFont>(() => loadUiFont(window.localStorage));
+  const chooseUiFont = (font: UiFont) => {
+    setUiFont(font);
+    saveUiFont(window.localStorage, font);
+    applyUiFont(document.documentElement, font);
+  };
+
   return (
     <div className="space-y-8">
       <div>
@@ -235,6 +228,19 @@ function PreferencesSection(props: {
           <div className="inline-flex gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-800">
             <SegmentedOption label="Dark" selected={props.theme === "dark"} onClick={() => props.onThemeChange("dark")} />
             <SegmentedOption label="Light" selected={props.theme === "light"} onClick={() => props.onThemeChange("light")} />
+          </div>
+        </div>
+
+        <div className="border-t border-zinc-200 dark:border-zinc-800" />
+
+        <div className="flex items-center justify-between py-2">
+          <div>
+            <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100">Interface Font</div>
+            <div className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">Sans is easier to read; Mono is the original look</div>
+          </div>
+          <div className="inline-flex gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-800">
+            <SegmentedOption label="Sans" selected={uiFont === "sans"} onClick={() => chooseUiFont("sans")} />
+            <SegmentedOption label="Mono" selected={uiFont === "mono"} onClick={() => chooseUiFont("mono")} />
           </div>
         </div>
 
@@ -346,6 +352,8 @@ export function AdminPanel({ isOpen, onClose, apiBaseUrl, theme, onThemeChange, 
         return <PresetsSection apiBaseUrl={apiBaseUrl} />;
       case "history":
         return <GenerationsSection apiBaseUrl={apiBaseUrl} />;
+      case "connect":
+        return <McpSection />;
       default:
         return <PreferencesSection theme={theme} onThemeChange={onThemeChange} widthPreference={widthPreference} onWidthPreferenceChange={onWidthPreferenceChange} cardSize={cardSize} onCardSizeChange={onCardSizeChange} cardThumbnailMode={cardThumbnailMode} onCardThumbnailModeChange={onCardThumbnailModeChange} promptPosition={promptPosition} onPromptPositionChange={onPromptPositionChange} />;
     }
@@ -372,27 +380,37 @@ export function AdminPanel({ isOpen, onClose, apiBaseUrl, theme, onThemeChange, 
             <h1 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Settings</h1>
           </div>
 
-          <div className="flex-1 space-y-0.5 overflow-y-auto px-3">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveTab(item.id)}
-                  className={[
-                    "flex w-full items-center gap-2.5 whitespace-nowrap rounded-lg px-3 py-2 text-sm transition-colors",
-                    isActive
-                      ? "bg-white font-medium text-zinc-900 shadow-xs dark:bg-zinc-900 dark:text-zinc-100"
-                      : "text-zinc-600 hover:bg-white/60 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-900/50 dark:hover:text-zinc-200",
-                  ].join(" ")}
-                >
-                  <Icon className="h-4 w-4 shrink-0" />
-                  {item.label}
-                </button>
-              );
-            })}
+          <div className="flex-1 overflow-y-auto px-3 pb-3">
+            {SETTINGS_NAV.map((group) => (
+              <div key={group.id} role="group" aria-label={group.label} className="mb-3">
+                <div className="px-3 pb-1 pt-1 text-[10px] font-semibold uppercase tracking-wide text-zinc-400 dark:text-zinc-500">
+                  {group.label}
+                </div>
+                <div className="space-y-0.5">
+                  {group.items.map((item) => {
+                    const Icon = NAV_ICONS[item.id];
+                    const isActive = activeTab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setActiveTab(item.id)}
+                        aria-current={isActive ? "page" : undefined}
+                        className={[
+                          "flex w-full items-center gap-2.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-sm transition-colors",
+                          isActive
+                            ? "bg-white font-medium text-zinc-900 shadow-xs dark:bg-zinc-900 dark:text-zinc-100"
+                            : "text-zinc-600 hover:bg-white/60 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-900/50 dark:hover:text-zinc-200",
+                        ].join(" ")}
+                      >
+                        <Icon className="h-4 w-4 shrink-0" />
+                        {item.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
           </div>
         </nav>
 

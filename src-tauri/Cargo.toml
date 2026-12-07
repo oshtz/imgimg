@@ -1,6 +1,6 @@
 [package]
 name = "imgimg"
-version = "0.2.0"
+version = "0.3.0"
 description = "Local AI image generation tool"
 authors = ["oshtz"]
 license = "MIT"
@@ -23,7 +23,7 @@ tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-sqlx = { version = "0.8", default-features = false, features = ["derive", "runtime-tokio", "sqlite"] }
+sqlx = { version = "0.9", default-features = false, features = ["derive", "runtime-tokio", "sqlite"] }
 reqwest = { version = "0.12", features = ["json", "multipart", "stream"] }
 tokio = { version = "1", features = ["full"] }
 tokio-tungstenite = { version = "0.26", features = ["native-tls"] }
@@ -37,4 +37,8 @@ regex = "1"
 urlencoding = "2"
 zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 opener = "0.8.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
 keyring = { version = "3.6.3", default-features = false, features = ["apple-native", "windows-native"] }

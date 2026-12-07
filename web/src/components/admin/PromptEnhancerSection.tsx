@@ -227,8 +227,7 @@ export function PromptEnhancerSection({ apiBaseUrl }: PromptEnhancerSectionProps
               disabled={saving}
               className={[
                 "rounded-lg px-4 py-1.5 text-sm font-medium",
-                "bg-zinc-600 text-white hover:bg-zinc-700",
-                "disabled:opacity-50 disabled:cursor-not-allowed",
+                "bg-zinc-900 hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 text-white",
               ].join(" ")}
             >
               {saving ? "Saving..." : "Save Model"}
@@ -321,8 +320,7 @@ export function PromptEnhancerSection({ apiBaseUrl }: PromptEnhancerSectionProps
                   disabled={!newPresetName.trim()}
                   className={[
                     "rounded-lg px-4 py-1.5 text-sm font-medium",
-                    "bg-zinc-600 text-white hover:bg-zinc-700",
-                    "disabled:opacity-50 disabled:cursor-not-allowed",
+                    "bg-zinc-900 hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 text-white",
                   ].join(" ")}
                 >
                   Create
@@ -406,7 +404,7 @@ export function PromptEnhancerSection({ apiBaseUrl }: PromptEnhancerSectionProps
                         <button
                           type="button"
                           onClick={() => void handleSavePreset(preset)}
-                          className="rounded-lg px-3 py-1 text-xs font-medium bg-zinc-600 text-white hover:bg-zinc-700"
+                          className="rounded-lg px-3 py-1 text-xs font-medium bg-zinc-900 hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 text-white"
                         >
                           Save
                         </button>

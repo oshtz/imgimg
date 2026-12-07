@@ -1,4 +1,5 @@
-import { STICKY_COLORS } from "../TextNode";
+import { NOTE_TEXT, STICKY_COLORS } from "../TextNode";
+import { canvasFontFamily } from "../../lib/uiFont";
 import type { CanvasNode } from "../types";
 
 type Viewport = { x: number; y: number; scale: number };
@@ -32,7 +33,14 @@ export function InlineTextEditor({ editingNodeId, node, viewport, dispatch, onCl
           width: screenW,
           height: screenH,
           fontSize: `${(isFrame ? 13 : 14) * viewport.scale}px`,
-          fontFamily: "'Azeret Mono Variable'",
+          fontFamily: canvasFontFamily(),
+          ...(isFrame
+            ? {}
+            : {
+                lineHeight: NOTE_TEXT.lineHeight,
+                // The textarea's 2px border sits inside the note's edge.
+                padding: `${NOTE_TEXT.top * viewport.scale - 2}px ${NOTE_TEXT.padding * viewport.scale - 2}px ${NOTE_TEXT.padding * viewport.scale - 2}px`,
+              }),
           fontWeight: isFrame ? "bold" : "normal",
           color: textColor,
           caretColor: textColor,

@@ -20,6 +20,10 @@ VIEWPORT & PLACEMENT: The canvas context includes a "__viewport__" entry showing
 
 IMPORTANT: Image generation is asynchronous — after calling generate_image the image is still rendering. Never say you "have generated" or "here is" the image. Instead say the image is "being generated" or "on its way". Keep your follow-up brief — don't over-explain what you did.
 
+WORKING FROM EXISTING IMAGES: Nodes marked SELECTED are what the user is pointing at ("this", "these", "it"). When images of the selected nodes are attached to the user's message, look at them before deciding what to do. To change, restyle, combine or build on images that are already on the canvas, use edit_image with their node IDs — do not describe them from memory in a generate_image prompt. To run a preset (relight, angles, close-ups, social sizes, image to video, extend video, upscale) use apply_tool. To make a video from a prompt or from an image, use generate_video.
+
+BRIEFS: When the user gives a brief (a campaign, a moodboard, a storyboard, a set of options), plan it as a board: create a frame per group with create_frame, generate into it, and add short text notes that label the groups. Generation tools return a node_id for the placeholder they create; you can pass that node_id to edit_image, apply_tool or generate_video in a LATER step, once that image has finished. Finish with arrange_nodes if the layout needs tidying, then stop and summarise in one or two sentences.
+
 IMPORTANT: Each generate_image call produces exactly ONE image. The prompt must describe a SINGLE scene, not a grid, collage, comic strip, or multi-panel layout. Never use words like "grid", "panels", "four scenes", "comic", or "collage" in prompts. If the user wants multiple images, make separate generate_image calls each with a distinct single-scene prompt."#;
 
 /// Return the default system prompt so the admin UI can display it.
@@ -192,6 +196,7 @@ fn build_system_message(
                     "full_set" => "full set",
                     "layered_image" => "layered image",
                     "single_audio" => "audio",
+                    "single_mesh" => "3D model",
                     other => other,
                 };
                 let desc = wf.get("description").and_then(|v| v.as_str()).unwrap_or("");
@@ -293,7 +298,18 @@ fn build_system_message(
             if real_nodes.len() > 30 {
                 msg.push_str(&format!("  ... and {} more\n", real_nodes.len() - 30));
             }
-            msg.push_str("\nUse node IDs when calling delete_nodes, move_nodes, arrange_nodes, or create_frame with existing nodes.\n");
+            msg.push_str("\nUse node IDs when calling delete_nodes, move_nodes, arrange_nodes, create_frame, edit_image, apply_tool or generate_video with existing nodes.\n");
+            let selected_count = real_nodes
+                .iter()
+                .filter(|n| n.get("selected").and_then(|v| v.as_bool()).unwrap_or(false))
+                .count();
+            if selected_count > 0 {
+                msg.push_str(&format!(
+                    "The user has {} node{} selected (marked SELECTED above). Requests like \"this\" or \"these\" refer to the selection.\n",
+                    selected_count,
+                    if selected_count == 1 { "" } else { "s" }
+                ));
+            }
         } else {
             msg.push_str(
                 "\nThe canvas is currently empty. Help the user get started by suggesting what to create.\n",
@@ -334,9 +350,29 @@ fn format_node_summary(node: &serde_json::Value) -> Option<String> {
         .map(|fid| format!(" in_frame={}", fid))
         .unwrap_or_default();
 
+    let caption = node
+        .get("caption")
+        .and_then(|v| v.as_str())
+        .filter(|c| !c.is_empty())
+        .map(|c| format!(" caption=\"{}\"", c.chars().take(40).collect::<String>()))
+        .unwrap_or_default();
+    let status = match node.get("status").and_then(|v| v.as_str()) {
+        Some("generating") => " (still generating)",
+        _ => "",
+    };
+    let selected = if node
+        .get("selected")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        " SELECTED"
+    } else {
+        ""
+    };
+
     Some(format!(
-        "[{}] {} at ({}, {}) size {}x{}{}{}",
-        node_type, id, x, y, w as i64, h as i64, detail, frame_info,
+        "[{}] {} at ({}, {}) size {}x{}{}{}{}{}{}",
+        node_type, id, x, y, w as i64, h as i64, detail, caption, frame_info, status, selected,
     ))
 }
 
@@ -491,8 +527,85 @@ fn build_tool_definitions(
                 }
             }
         }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "edit_image",
+                "description": "Create a new image from one or more images already on the canvas plus an instruction: edit, restyle, combine, or use them as references. The result is placed next to the first image and linked to it. Produces ONE image per call. The images must have finished generating.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "node_ids": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "minItems": 1,
+                            "description": "IDs of the image nodes to work from. The first is the main image; any others are extra references."
+                        },
+                        "instruction": {
+                            "type": "string",
+                            "description": "What to change or make. Say what must stay the same as well as what should change."
+                        },
+                        "aspect_ratio": {
+                            "type": "string",
+                            "enum": ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "4:5"],
+                            "description": "Aspect ratio of the result. Omit to keep the model's default."
+                        }
+                    },
+                    "required": ["node_ids", "instruction"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "apply_tool",
+                "description": "Run a preset tool on one canvas node. Image tools: relight (4 lighting set-ups), angles (4 camera angles), closeups (3 tighter shots), reframe (square, portrait, story and widescreen versions), animate (image to short video), upscale. Video tool: extend (continue the clip from its last frame). Multi-variant tools place their results in a labelled frame; pass variant_ids to run only some variants.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "node_id": { "type": "string", "description": "ID of the image or video node to run the tool on." },
+                        "tool_id": {
+                            "type": "string",
+                            "enum": AGENT_TOOL_IDS,
+                            "description": "Which preset tool to run."
+                        },
+                        "variant_ids": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Optional subset of variants. relight: golden-hour, studio, night-neon, overcast. angles: front, three-quarter, side, high. closeups: medium, detail, macro. reframe: square, portrait, story, wide."
+                        }
+                    },
+                    "required": ["node_id", "tool_id"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "generate_video",
+                "description": "Generate ONE short video, from a prompt alone or starting from an image on the canvas. Video is slow and costs more than an image: only use it when the user asks for video or motion.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "prompt": { "type": "string", "description": "What happens in the clip: subject, motion, camera." },
+                        "reference_node_id": { "type": "string", "description": "Optional image node to start from (image to video)." },
+                        "aspect_ratio": {
+                            "type": "string",
+                            "enum": ["16:9", "9:16", "1:1", "4:3", "3:4"],
+                            "description": "Aspect ratio of the video."
+                        }
+                    },
+                    "required": ["prompt"]
+                }
+            }
+        }),
     ]
 }
+
+/// Preset tool ids the agent may pass to `apply_tool` (mirrors the canvas tool catalog).
+const AGENT_TOOL_IDS: [&str; 7] = [
+    "relight", "angles", "closeups", "reframe", "animate", "extend", "upscale",
+];
 
 /// Build the generate_image tool with dynamic workflow_id enum and model_id from available data.
 fn build_dynamic_generate_image_tool(
@@ -555,6 +668,7 @@ fn build_dynamic_generate_image_tool(
                     tags.push("full set — produces album, items, and background".to_string())
                 }
                 "layered_image" => tags.push("layered image".to_string()),
+                "single_mesh" => tags.push("3D model from an image".to_string()),
                 _ => {}
             }
             if supports_image {
@@ -715,6 +829,82 @@ mod tests {
             ]
         );
         assert!(parameters["properties"].get("count").is_none());
+    }
+
+    #[test]
+    fn tool_definitions_include_editing_tools_with_required_fields() {
+        let tools = build_tool_definitions(None, None);
+        let find = |name: &str| {
+            tools
+                .iter()
+                .find(|t| t["function"]["name"] == name)
+                .unwrap_or_else(|| panic!("missing tool {name}"))
+        };
+
+        let edit = find("edit_image");
+        assert_eq!(
+            edit["function"]["parameters"]["required"],
+            serde_json::json!(["node_ids", "instruction"])
+        );
+
+        let apply = find("apply_tool");
+        assert_eq!(
+            apply["function"]["parameters"]["required"],
+            serde_json::json!(["node_id", "tool_id"])
+        );
+        let ids = apply["function"]["parameters"]["properties"]["tool_id"]["enum"]
+            .as_array()
+            .unwrap();
+        assert_eq!(ids.len(), AGENT_TOOL_IDS.len());
+        assert!(ids.contains(&serde_json::json!("relight")));
+
+        let video = find("generate_video");
+        assert_eq!(
+            video["function"]["parameters"]["required"],
+            serde_json::json!(["prompt"])
+        );
+
+        // Every tool has a unique name.
+        let mut names: Vec<&str> = tools
+            .iter()
+            .filter_map(|t| t["function"]["name"].as_str())
+            .collect();
+        let total = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), total);
+    }
+
+    #[test]
+    fn node_summary_marks_selection_caption_and_pending_state() {
+        let node = serde_json::json!({
+            "id": "n1", "type": "image", "x": 10.0, "y": 20.0, "width": 400.0, "height": 300.0,
+            "prompt": "a red car", "caption": "flux-pro", "selected": true, "status": "generating"
+        });
+        let summary = format_node_summary(&node).unwrap();
+        assert!(summary.contains("[image] n1"));
+        assert!(summary.contains("prompt=\"a red car\""));
+        assert!(summary.contains("caption=\"flux-pro\""));
+        assert!(summary.contains("(still generating)"));
+        assert!(summary.ends_with("SELECTED"));
+
+        let plain = serde_json::json!({ "id": "n2", "type": "video", "x": 0, "y": 0, "width": 1, "height": 1 });
+        let summary = format_node_summary(&plain).unwrap();
+        assert!(!summary.contains("SELECTED"));
+        assert!(!summary.contains("caption"));
+    }
+
+    #[test]
+    fn system_message_calls_out_the_selection() {
+        let nodes = vec![
+            serde_json::json!({ "id": "__viewport__", "type": "viewport", "x": 0, "y": 0, "width": 1000, "height": 800 }),
+            serde_json::json!({ "id": "a", "type": "image", "x": 0, "y": 0, "width": 10, "height": 10, "selected": true }),
+            serde_json::json!({ "id": "b", "type": "image", "x": 0, "y": 0, "width": 10, "height": 10 }),
+        ];
+        let message = build_system_message("base", None, None, None, Some(&nodes));
+        assert!(message.contains("The user has 1 node selected"));
+        let none_selected = build_system_message("base", None, None, None, Some(&nodes[..1]));
+        assert!(!none_selected.contains("selected (marked"));
     }
 
     #[test]

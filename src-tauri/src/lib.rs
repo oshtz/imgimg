@@ -4,6 +4,7 @@ pub mod commands;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod mcp;
 pub mod providers;
 pub mod services;
 pub mod state;
@@ -24,8 +25,8 @@ use crate::stores::{admin_settings, generation_store, workflow_store};
 // Import all commands
 use crate::commands::{
     admin::*, app_info::*, asset_types::*, canvas::*, compare::*, enhancer_presets::*, gallery::*,
-    generations::*, health::*, models::*, presets::*, prompts::*, saved_prompts::*, storage::*,
-    workflow_org::*, workflows::*, workspace_state::*,
+    generations::*, health::*, library::*, mcp::*, models::*, presets::*, prompts::*,
+    saved_prompts::*, storage::*, workflow_org::*, workflows::*, workspace_state::*,
 };
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -117,6 +118,7 @@ pub fn run() {
                 Ok::<_, crate::error::AppError>(pool)
             })?;
 
+            let mcp_data_dir = data_dir.clone();
             let event_hub = EventHub::new(app_handle.clone());
             let state = AppState::new(pool, config, data_dir, storage, event_hub)
                 .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
@@ -127,7 +129,25 @@ pub fn run() {
                 queue.start();
             });
 
+            // Thumbnail anything generated before thumbnails existed. Runs in
+            // the background; the UI falls back to originals until it is done.
+            let thumbnail_dir = state.storage_dir.clone();
+            tauri::async_runtime::spawn(async move {
+                let written = crate::services::thumbnails::backfill(&thumbnail_dir).await;
+                if written > 0 {
+                    log::info!("Created {written} missing thumbnails");
+                }
+            });
+
             app.manage(state);
+
+            // The MCP server is opt-in: this only starts it if the user
+            // turned it on in Settings.
+            let mcp_backend =
+                std::sync::Arc::new(crate::mcp::backend::AppBackend::new(app_handle.clone()));
+            let mcp = crate::mcp::controller::McpController::new(mcp_data_dir, mcp_backend);
+            tauri::async_runtime::block_on(mcp.start_if_enabled());
+            app.manage(mcp);
 
             // Set window icon for taskbar on Windows
             if let Some(window) = app.get_webview_window("main") {
@@ -187,6 +207,24 @@ pub fn run() {
             // Gallery
             list_gallery,
             list_gallery_users,
+            // Library
+            set_generation_favorite,
+            set_generation_tags,
+            list_library_tags,
+            list_collections,
+            create_collection,
+            rename_collection,
+            delete_collection,
+            set_collection_membership,
+            list_model_prices,
+            set_model_price,
+            get_spend_summary,
+            list_generation_children,
+            import_media,
+            // MCP server
+            get_mcp_status,
+            set_mcp_enabled,
+            regenerate_mcp_token,
             // Canvas
             list_canvases,
             create_canvas,

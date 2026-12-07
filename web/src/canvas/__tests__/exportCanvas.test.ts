@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { exportCanvasAsImage } from "../exportCanvas";
+import { capturePixelRatio, exportCanvasAsImage, MAX_CAPTURE_EDGE, stageView, worldToScreenRect } from "../exportCanvas";
 
 function makeMockTransformer(visible = true) {
   return {
@@ -172,5 +172,48 @@ describe("exportCanvasAsImage", () => {
     // Non-listening layer hidden and restored
     expect(nonListeningLayer.visible).toHaveBeenCalledWith(false);
     expect(nonListeningLayer.visible).toHaveBeenCalledWith(true);
+  });
+});
+
+describe("capturing a panned or zoomed canvas", () => {
+  it("reads the stage's pan and zoom, defaulting to none", () => {
+    expect(stageView({ x: () => 30, y: () => -40, scaleX: () => 0.5 })).toEqual({ x: 30, y: -40, scale: 0.5 });
+    expect(stageView({})).toEqual({ x: 0, y: 0, scale: 1 });
+    expect(stageView({ scaleX: () => 0 })).toEqual({ x: 0, y: 0, scale: 1 });
+  });
+
+  it("converts board coordinates to screen coordinates", () => {
+    expect(worldToScreenRect({ x: 100, y: 200, width: 400, height: 300 }, { x: 30, y: -40, scale: 0.5 })).toEqual({
+      x: 80,
+      y: 60,
+      width: 200,
+      height: 150,
+    });
+  });
+
+  it("keeps the output resolution the same at any zoom, within a size cap", () => {
+    expect(capturePixelRatio(2, 1, 500)).toBe(2);
+    expect(capturePixelRatio(2, 0.5, 500)).toBe(4);
+    expect(capturePixelRatio(2, 2, 500)).toBe(1);
+    // A 10,000px-wide capture is scaled down to the cap.
+    expect(capturePixelRatio(2, 1, 10_000) * 10_000).toBeCloseTo(MAX_CAPTURE_EDGE);
+    expect(capturePixelRatio(2, 0, 0)).toBe(2);
+  });
+
+  it("captures the right screen region when the stage is panned and zoomed", async () => {
+    const layer = makeMockLayer(true);
+    const stage = { ...makeMockStage([layer]), x: () => 50, y: () => 10, scaleX: () => 0.5 };
+    const mockLink = { download: "", href: "", click: vi.fn() };
+    vi.spyOn(document, "createElement").mockReturnValue(mockLink as any);
+
+    await exportCanvasAsImage(stage as any, [makeNode({ x: 100, y: 100, width: 200, height: 100 })], 2);
+
+    expect(layer.toDataURL).toHaveBeenCalledWith({
+      x: (100 - 20) * 0.5 + 50,
+      y: (100 - 20) * 0.5 + 10,
+      width: 240 * 0.5,
+      height: 140 * 0.5,
+      pixelRatio: 4,
+    });
   });
 });

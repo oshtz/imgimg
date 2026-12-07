@@ -176,6 +176,16 @@
   font-size: calc(16px * var(--imgimg-ui-scale));
 }
 
+/*
+  Interface font preference (Settings → Preferences). The theme above keeps the
+  original monospace as the fallback; "sans" swaps the UI to the system
+  typeface and leaves --font-mono alone, so prompts and code stay monospaced.
+*/
+:root[data-ui-font="sans"] {
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --default-font-family: var(--font-sans);
+}
+
 /* Enhance prompt glow */
 @keyframes enhance-glow {
   0%, 100% { box-shadow: 0 0 4px 0 rgba(161, 161, 170, 0.3); }
@@ -194,7 +204,7 @@
 
 /* Sonner toast overrides — on-brand font, colors, and radii */
 [data-sonner-toaster] {
-  font-family: "Azeret Mono Variable", ui-monospace, monospace !important;
+  font-family: var(--font-sans) !important;
 }
 
 /* Light mode toast (default) */

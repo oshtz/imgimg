@@ -887,8 +887,7 @@ export function WorkflowsSection({ apiBaseUrl, onWorkflowsChanged }: WorkflowsSe
                   disabled={!canSave || saving}
                   className={[
                     "inline-flex items-center gap-2 rounded-lg px-4 py-1.5 text-sm font-medium",
-                    "bg-zinc-600 text-white hover:bg-zinc-700",
-                    "disabled:cursor-not-allowed disabled:opacity-50",
+                    "bg-zinc-900 hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 text-white",
                   ].join(" ")}
                 >
                   {saving && <TbLoader2 className="h-4 w-4 animate-spin" />}

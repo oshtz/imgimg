@@ -49,6 +49,42 @@ export type Generation = {
   imageInputUrl?: string | null;
   /** Workflow-specific parameters (e.g., aspect_ratio, outpaint values) */
   workflowParams?: WorkflowParams | null;
+
+  // ─── Library metadata ────────────────────────────────────────────
+  favorite?: boolean;
+  tags?: string[];
+  collectionIds?: string[];
+  /** Spend for this generation in USD, when known. */
+  costUsd?: number | null;
+  /** "provider" = reported by the provider, "estimate" = from the price book. */
+  costSource?: "provider" | "estimate" | (string & {}) | null;
+  /** Wall-clock time the job took, in milliseconds. */
+  durationMs?: number | null;
+  /** Generation this one was derived from (edit, variation, tool run). */
+  parentGenerationId?: string | null;
+  /** Named tool that produced this generation (e.g. "relight"). */
+  toolId?: string | null;
+};
+
+export type LibraryTagCount = { tag: string; count: number };
+
+export type LibraryCollection = {
+  id: string;
+  name: string;
+  createdAt: string;
+  itemCount: number;
+};
+
+export type ModelPrice = { modelKey: string; usdPerRun: number; updatedAt: string };
+
+export type SpendSummary = {
+  todayUsd: number;
+  last7DaysUsd: number;
+  last30DaysUsd: number;
+  allTimeUsd: number;
+  estimatedUsd: number;
+  unpricedRuns: number;
+  byModel: { modelKey: string; usd: number; runs: number }[];
 };
 
 export type SavedPrompt = {

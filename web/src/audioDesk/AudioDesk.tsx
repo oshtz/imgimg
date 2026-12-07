@@ -477,9 +477,9 @@ function AudioPlayer(props: {
           type="button"
           onClick={() => setLoopSegment((value) => !value)}
           className={cn(
-            "inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors",
+            "inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors",
             loopSegment
-              ? "border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950"
+              ? "border-zinc-300 bg-zinc-100 text-zinc-900 dark:border-zinc-600 dark:bg-zinc-800 dark:text-zinc-100"
               : "border-zinc-200 bg-white text-zinc-700 hover:border-zinc-300 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300 dark:hover:border-zinc-700 dark:hover:bg-zinc-900",
           )}
         >
@@ -707,13 +707,13 @@ export function AudioDesk(props: AudioDeskProps) {
                 type="button"
                 onClick={() => void handleGenerate()}
                 disabled={!canGenerate}
-                className="inline-flex h-9 items-center gap-2 rounded-lg bg-zinc-950 px-4 text-sm font-medium text-white transition-colors hover:bg-black disabled:cursor-not-allowed disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white"
+                className="inline-flex h-9 items-center gap-2 rounded-lg bg-zinc-900 hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 px-4 text-sm font-medium text-white transition-colors"
               >
                 {generating ? <TbLoader2 className="h-4 w-4 animate-spin" /> : <TbSparkles className="h-4 w-4" />}
                 Generate audio
               </button>
               {error ? (
-                <div role="alert" className="rounded-lg border border-zinc-300 bg-zinc-100 px-3 py-1.5 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100">
+                <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
                   {error}
                 </div>
               ) : null}
@@ -783,7 +783,7 @@ export function AudioDesk(props: AudioDeskProps) {
                         <span className={cn(
                           "mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border",
                           active
-                            ? "border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950"
+                            ? "border-zinc-300 bg-zinc-100 text-zinc-900 dark:border-zinc-600 dark:bg-zinc-800 dark:text-zinc-100"
                             : "border-zinc-200 bg-zinc-50 text-zinc-400 dark:border-zinc-800 dark:bg-black dark:text-zinc-500",
                         )}>
                           <TbHeadphones className="h-4 w-4" />

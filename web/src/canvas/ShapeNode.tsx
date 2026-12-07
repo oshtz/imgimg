@@ -3,6 +3,7 @@ import { Group, Rect, Circle, Line, Text, RegularPolygon } from "react-konva";
 import { KonvaLockIcon } from "./KonvaLockIcon";
 import type Konva from "konva";
 import type { CanvasNode, CanvasEditMode } from "./types";
+import { canvasFontFamily } from "../lib/uiFont";
 
 type Props = {
   node: CanvasNode;
@@ -164,7 +165,7 @@ export const ShapeNode = memo(function ShapeNode({
           width={w}
           text={node.text}
           fontSize={14}
-          fontFamily="Azeret Mono Variable"
+          fontFamily={canvasFontFamily()}
           fill={stroke}
           align="center"
           listening={false}

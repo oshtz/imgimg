@@ -1,8 +1,9 @@
 import type { Asset, Generation } from "../types";
+import type { MeshLight, MeshView } from "./mesh/meshView";
 
 export type StickyColor = "yellow" | "green" | "blue" | "pink" | "orange" | "purple";
 
-export type CanvasNodeType = "image" | "text" | "frame" | "shape" | "drawing";
+export type CanvasNodeType = "image" | "text" | "frame" | "shape" | "drawing" | "video" | "audio" | "mesh";
 
 export type CanvasNode = {
   id: string;
@@ -28,6 +29,11 @@ export type CanvasNode = {
   placedBy?: { userId: string; email: string };
   /** The prompt used to generate this image */
   prompt?: string;
+  /**
+   * Short label drawn under an image/video/audio node — the model in a model
+   * comparison, the variable values in a variable grid, a tool name.
+   */
+  caption?: string;
   /**
    * Non-destructive crop region in source image pixel space.
    * When set, only this sub-rectangle of the original image is rendered.
@@ -64,6 +70,16 @@ export type CanvasNode = {
   pathData?: string;
   /** Stroke width for drawing nodes */
   strokeWidth?: number;
+
+  // ─── 3D model fields ───────────────────────────────────────────
+  // A model's `src` is its 3D file. It is seen through the board's isometric
+  // camera until it is orbited or given a lens.
+  /** Where the camera sits around the model (isometric when absent) */
+  meshView?: MeshView;
+  /** The model's key light (default rig when absent) */
+  meshLight?: MeshLight;
+  /** Which way up the model stands; 0 is as exported */
+  meshOrientation?: number;
 
   // ─── Loading state ────────────────────────────────────────────────
   /** Loading status for skeleton placeholder nodes (undefined = fully loaded) */
@@ -102,6 +118,9 @@ export type ToolCallInfo = {
     error?: string;
     success?: boolean;
     nodeId?: string;
+    /** Placeholder nodes a generation tool created (one per result). */
+    nodeIds?: string[];
+    startedCount?: number;
     deletedCount?: number;
     movedCount?: number;
     arrangedCount?: number;

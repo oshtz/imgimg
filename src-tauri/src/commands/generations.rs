@@ -167,6 +167,8 @@ pub async fn retry_generation(state: State<'_, AppState>, id: String) -> AppResu
         file_input_keys: None,
         prompt_field: None,
         preset_id: None,
+        parent_generation_id: generation.library.parent_generation_id.clone(),
+        tool_id: generation.library.tool_id.clone(),
     };
     let ctx = DispatchContext::from_state(&state);
     generation_dispatch::dispatch_generation(&ctx, input).await

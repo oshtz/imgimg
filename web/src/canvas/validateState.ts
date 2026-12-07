@@ -6,6 +6,7 @@ import type {
   StickyColor,
   ToolCallInfo,
 } from "./types";
+import { sanitizeLight, sanitizeOrientation, sanitizeView } from "./mesh/meshView";
 
 export type PersistedCanvasState = {
   nodes: CanvasNode[];
@@ -19,7 +20,7 @@ export type PersistedCanvasState = {
   activeEngine: string | null;
 };
 
-const NODE_TYPES = new Set<CanvasNodeType>(["image", "text", "frame", "shape", "drawing"]);
+const NODE_TYPES = new Set<CanvasNodeType>(["image", "text", "frame", "shape", "drawing", "video", "audio", "mesh"]);
 const STICKY_COLORS = new Set<StickyColor>(["yellow", "green", "blue", "pink", "orange", "purple"]);
 const SHAPE_KINDS = new Set(["rect", "circle", "diamond", "triangle"]);
 const LOADING_STATUSES = new Set(["queued", "running", "failed"]);
@@ -100,6 +101,9 @@ function validateNode(raw: unknown): CanvasNode | null {
   const prompt = str(raw.prompt);
   if (prompt) node.prompt = prompt;
 
+  const caption = str(raw.caption);
+  if (caption) node.caption = caption;
+
   if (isObj(raw.crop)) {
     const cx = num(raw.crop.x);
     const cy = num(raw.crop.y);
@@ -126,6 +130,14 @@ function validateNode(raw: unknown): CanvasNode | null {
 
   const collapsed = bool(raw.collapsed);
   if (collapsed !== undefined) node.collapsed = collapsed;
+
+  if (node.type === "mesh") {
+    // Stored looks are clamped, so a damaged board can never aim the camera somewhere absurd.
+    if (isObj(raw.meshView)) node.meshView = sanitizeView(raw.meshView);
+    if (isObj(raw.meshLight)) node.meshLight = sanitizeLight(raw.meshLight);
+    const orientation = sanitizeOrientation(raw.meshOrientation);
+    if (orientation !== 0) node.meshOrientation = orientation;
+  }
 
   const expandedHeight = num(raw.expandedHeight);
   if (expandedHeight !== undefined) node.expandedHeight = expandedHeight;

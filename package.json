@@ -1,10 +1,13 @@
 {
   "name": "imgimg",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Local AI image generation tool with ComfyUI workflows, prompt enhancement, gallery, and canvas",
   "license": "MIT",
   "author": "oshtz",
+  "bin": {
+    "imgimg": "cli/imgimg.mjs"
+  },
   "engines": {
     "node": ">=24.0.0"
   },
@@ -15,7 +18,8 @@
     "test": "npm --prefix web run test",
     "test:coverage": "npm --prefix web run test:coverage",
     "test:rust": "cd src-tauri && cargo test",
-    "test:all": "npm run test && npm run test:rust",
+    "test:cli": "node --test cli/imgimg.test.mjs",
+    "test:all": "npm run test && npm run test:cli && npm run test:rust",
     "install:all": "npm install && npm --prefix web install",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",

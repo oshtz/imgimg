@@ -42,6 +42,32 @@ pub struct Generation {
     pub height: Option<i64>,
     pub image_input_url: Option<String>,
     pub workflow_params: Option<serde_json::Value>,
+    /// Library metadata (favourite, tags, collections, cost, lineage). Stored
+    /// in side tables and flattened into the generation's JSON shape.
+    #[serde(flatten, default)]
+    pub library: LibraryMeta,
+}
+
+/// Per-generation library metadata. Every field has a neutral default so a
+/// generation without a metadata row serialises the same way as before.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LibraryMeta {
+    pub favorite: bool,
+    pub tags: Vec<String>,
+    pub collection_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
+    /// "provider" when the provider reported the spend, "estimate" when it
+    /// came from the user's price book.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost_source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_generation_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_id: Option<String>,
 }
 
 impl GenerationRow {
@@ -69,6 +95,7 @@ impl GenerationRow {
             height: self.height,
             image_input_url: self.image_input_url,
             workflow_params,
+            library: LibraryMeta::default(),
         }
     }
 }

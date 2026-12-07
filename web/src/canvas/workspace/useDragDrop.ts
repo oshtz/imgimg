@@ -1,4 +1,5 @@
 import { useCallback } from "react";
+import { LIBRARY_DRAG_MIME, parseLibraryDrag, screenToCanvas, type LibraryDragPayload } from "../importMedia";
 
 type Viewport = { x: number; y: number; scale: number };
 
@@ -7,9 +8,16 @@ type Params = {
   containerRef: React.RefObject<HTMLDivElement | null>;
   dispatch: (action: any) => void;
   setDragOver: (v: boolean) => void;
+  /**
+   * Stores dropped files (image, video, audio) and places them, centred on a
+   * canvas point. When absent, dropped images are placed as session-only blobs.
+   */
+  onImportFiles?: (files: File[], center: { x: number; y: number }) => void;
+  /** An item dragged out of the library drawer was dropped at a canvas point. */
+  onDropLibraryItem?: (payload: LibraryDragPayload, center: { x: number; y: number }) => void;
 };
 
-export function useDragDrop({ viewport, containerRef, dispatch, setDragOver }: Params) {
+export function useDragDrop({ viewport, containerRef, dispatch, setDragOver, onImportFiles, onDropLibraryItem }: Params) {
   const handleDragOver = useCallback((e: React.DragEvent) => {
     e.preventDefault();
     e.dataTransfer.dropEffect = "copy";
@@ -25,13 +33,27 @@ export function useDragDrop({ viewport, containerRef, dispatch, setDragOver }: P
   const handleDrop = useCallback((e: React.DragEvent) => {
     e.preventDefault();
     setDragOver(false);
-    const files = e.dataTransfer.files;
-    if (!files.length) return;
-
     const vp = viewport;
     const containerRect = containerRef.current?.getBoundingClientRect();
     const dropScreenX = containerRect ? e.clientX - containerRect.left : e.clientX;
     const dropScreenY = containerRect ? e.clientY - containerRect.top : e.clientY;
+    const center = screenToCanvas({ x: dropScreenX, y: dropScreenY }, vp);
+
+    const libraryPayload = onDropLibraryItem
+      ? parseLibraryDrag(e.dataTransfer.getData?.(LIBRARY_DRAG_MIME))
+      : null;
+    if (libraryPayload && onDropLibraryItem) {
+      onDropLibraryItem(libraryPayload, center);
+      return;
+    }
+
+    const files = e.dataTransfer.files;
+    if (!files.length) return;
+
+    if (onImportFiles) {
+      onImportFiles(Array.from(files), center);
+      return;
+    }
 
     Array.from(files).forEach((file, index) => {
       if (!file.type.startsWith("image/")) return;
@@ -57,7 +79,7 @@ export function useDragDrop({ viewport, containerRef, dispatch, setDragOver }: P
       };
       img.src = url;
     });
-  }, [viewport, containerRef, dispatch, setDragOver]);
+  }, [viewport, containerRef, dispatch, setDragOver, onImportFiles, onDropLibraryItem]);
 
   return { handleDragOver, handleDragLeave, handleDrop };
 }

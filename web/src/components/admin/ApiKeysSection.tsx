@@ -481,10 +481,8 @@ export function ApiKeysSection({ apiBaseUrl, enabledProviders, onEnabledProvider
             disabled={!canSaveOpenrouter}
             className={[
               "rounded-lg px-4 py-2 text-sm font-medium",
-              "bg-zinc-600 text-white",
-              "hover:bg-zinc-700",
+              "bg-zinc-900 hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 text-white",
               "focus:outline-hidden focus:ring-2 focus:ring-zinc-500",
-              "disabled:opacity-50 disabled:cursor-not-allowed",
             ].join(" ")}
           >
             {savingOpenrouter ? "Saving..." : "Save"}
@@ -575,10 +573,8 @@ export function ApiKeysSection({ apiBaseUrl, enabledProviders, onEnabledProvider
             disabled={!canSaveReplicate}
             className={[
               "rounded-lg px-4 py-2 text-sm font-medium",
-              "bg-zinc-600 text-white",
-              "hover:bg-zinc-700",
+              "bg-zinc-900 hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 text-white",
               "focus:outline-hidden focus:ring-2 focus:ring-zinc-500",
-              "disabled:opacity-50 disabled:cursor-not-allowed",
             ].join(" ")}
           >
             {savingReplicate ? "Saving..." : "Save"}
@@ -630,7 +626,7 @@ export function ApiKeysSection({ apiBaseUrl, enabledProviders, onEnabledProvider
         )}
         <div className="mt-4 flex items-center gap-3">
           <input type="password" value={falKeyInput} onChange={(e) => setFalKeyInput(e.target.value)} placeholder="Paste new API key..." className="flex-1 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-500 focus:outline-hidden focus:ring-2 focus:ring-zinc-500/50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:bg-black dark:text-zinc-100 dark:placeholder:text-zinc-500" disabled={savingFal} />
-          <button type="button" onClick={() => void handleSaveFalKey()} disabled={!canSaveFal} className="rounded-lg bg-zinc-600 px-4 py-2 text-sm font-medium text-white hover:bg-zinc-700 focus:outline-hidden focus:ring-2 focus:ring-zinc-500 disabled:cursor-not-allowed disabled:opacity-50">{savingFal ? "Saving..." : "Save"}</button>
+          <button type="button" onClick={() => void handleSaveFalKey()} disabled={!canSaveFal} className="rounded-lg bg-zinc-900 hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 px-4 py-2 text-sm font-medium text-white focus:outline-hidden focus:ring-2 focus:ring-zinc-500">{savingFal ?"Saving...":"Save"}</button>
           <button type="button" onClick={() => setShowClearFalConfirm(true)} disabled={!canClearFal} className="rounded-lg border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-700 hover:border-zinc-400 hover:bg-zinc-50 focus:outline-hidden focus:ring-2 focus:ring-zinc-400/40 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:border-zinc-600 dark:hover:bg-zinc-800">Clear</button>
         </div>
       </div>
@@ -663,7 +659,7 @@ export function ApiKeysSection({ apiBaseUrl, enabledProviders, onEnabledProvider
         )}
         <div className="mt-4 flex items-center gap-3">
           <input type="password" value={kieKeyInput} onChange={(e) => setKieKeyInput(e.target.value)} placeholder="Paste new API key..." className="flex-1 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-500 focus:outline-hidden focus:ring-2 focus:ring-zinc-500/50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:bg-black dark:text-zinc-100 dark:placeholder:text-zinc-500" disabled={savingKie} />
-          <button type="button" onClick={() => void handleSaveKieKey()} disabled={!canSaveKie} className="rounded-lg bg-zinc-600 px-4 py-2 text-sm font-medium text-white hover:bg-zinc-700 focus:outline-hidden focus:ring-2 focus:ring-zinc-500 disabled:cursor-not-allowed disabled:opacity-50">{savingKie ? "Saving..." : "Save"}</button>
+          <button type="button" onClick={() => void handleSaveKieKey()} disabled={!canSaveKie} className="rounded-lg bg-zinc-900 hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 px-4 py-2 text-sm font-medium text-white focus:outline-hidden focus:ring-2 focus:ring-zinc-500">{savingKie ?"Saving...":"Save"}</button>
           <button type="button" onClick={() => setShowClearKieConfirm(true)} disabled={!canClearKie} className="rounded-lg border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-700 hover:border-zinc-400 hover:bg-zinc-50 focus:outline-hidden focus:ring-2 focus:ring-zinc-400/40 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:border-zinc-600 dark:hover:bg-zinc-800">Clear</button>
         </div>
       </div>
@@ -760,10 +756,8 @@ export function ApiKeysSection({ apiBaseUrl, enabledProviders, onEnabledProvider
             disabled={savingComfyUrls}
             className={[
               "rounded-lg px-4 py-2 text-sm font-medium",
-              "bg-zinc-600 text-white",
-              "hover:bg-zinc-700",
+              "bg-zinc-900 hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 text-white",
               "focus:outline-hidden focus:ring-2 focus:ring-zinc-500",
-              "disabled:opacity-50 disabled:cursor-not-allowed",
             ].join(" ")}
           >
             {savingComfyUrls ? "Saving..." : "Save"}

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi } from "vitest";
 import { renderHook, act } from "@testing-library/react";
-import { useEngineSelection } from "../useEngineSelection";
+import { resolveActiveEngine, useEngineSelection } from "../useEngineSelection";
 import type { ProviderStatus, WorkflowSummary } from "../../../api";
 
 function makeWorkflow(overrides: Partial<WorkflowSummary> & { id: string }): WorkflowSummary {
@@ -206,5 +206,19 @@ describe("useEngineSelection", () => {
     );
 
     expect(result.current.subWorkflows.map((w) => w.id)).toEqual(["wf2", "wf3"]);
+  });
+});
+
+describe("resolveActiveEngine", () => {
+  it("keeps the wanted engine when its provider is connected", () => {
+    expect(resolveActiveEngine("replicate", ["openrouter", "replicate"])).toBe("replicate");
+  });
+
+  it("falls back to a connected provider when the wanted one is not", () => {
+    expect(resolveActiveEngine("fal", ["openrouter", "replicate"])).toBe("openrouter");
+  });
+
+  it("keeps the wanted engine when nothing is connected", () => {
+    expect(resolveActiveEngine("fal", [])).toBe("fal");
   });
 });

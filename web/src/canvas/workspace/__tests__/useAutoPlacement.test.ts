@@ -205,6 +205,23 @@ describe("useAutoPlacement", () => {
     expect(addCalls).toHaveLength(0);
   });
 
+  it("turns a skeleton into a 3D model when the result is a mesh", () => {
+    const gen = makeGeneration({
+      prompt: "",
+      width: null as unknown as number,
+      height: null as unknown as number,
+      assets: [makeAsset({ type: "mesh", url: "/storage/gen-1/mesh/model.glb" })],
+    });
+    const skeleton = makeNode({ id: "skel-1", generationId: "gen-1", loadingStatus: "running", width: 360, height: 360 });
+    const params = makeParams({ history: [gen], nodes: [skeleton], chatMessages: [makeChatMessage("gen-1")] });
+
+    renderHook(() => useAutoPlacement(params));
+
+    const update = params.dispatch.mock.calls.find(([a]: any) => a.type === "UPDATE_NODE")?.[0];
+    expect(update.updates).toMatchObject({ type: "mesh", width: 360, height: 360, title: "3D model", loadingStatus: undefined });
+    expect(update.updates.src).toContain("model.glb");
+  });
+
   it("skips already-placed generation IDs", () => {
     const gen = makeGeneration();
     // Node already placed (no loadingStatus = completed)

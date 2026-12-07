@@ -2,7 +2,21 @@ import { useEffect, useMemo, useRef } from "react";
 import type { CanvasNode } from "../types";
 import type { Asset, Generation } from "../../types";
 import { findFreePositionsForBatch } from "../placement";
+import { placementSize } from "../mediaLayout";
+import { mediaKindForAsset } from "../../utils/media";
+import { isMeshAsset, meshTitle } from "../mesh/meshFormats";
+import { DEFAULT_MESH_FRAME } from "../mesh/meshView";
 import { NON_PLACEABLE_TYPES } from "./types";
+
+/** How long a failed skeleton stays visible before it is removed. */
+const FAILED_SKELETON_LINGER_MS = 8000;
+
+/** Node `type` for a placed asset: undefined keeps the image default. */
+function nodeTypeForAsset(asset: Asset): "video" | "audio" | "mesh" | undefined {
+  if (isMeshAsset(asset)) return "mesh";
+  const kind = mediaKindForAsset(asset);
+  return kind === "image" ? undefined : kind;
+}
 
 type Viewport = { x: number; y: number; scale: number };
 
@@ -48,6 +62,7 @@ export function useAutoPlacement({
   canvasGenerationIdsRef.current = canvasGenerationIds;
 
   const placedGenerationIds = useRef<Set<string>>(new Set());
+  const failedGenerationIds = useRef<Set<string>>(new Set());
 
   // On initial load only: seed placedGenerationIds from chat tool call results
   const initialSeedDone = useRef(false);
@@ -78,6 +93,25 @@ export function useAutoPlacement({
   useEffect(() => {
     if (loading) return;
 
+    // A generation that failed after it started leaves its skeleton behind:
+    // say why on the node, then clear it.
+    for (const gen of history) {
+      if (gen.status !== "failed" || failedGenerationIds.current.has(gen.id)) continue;
+      const skeletons = nodesRef.current.filter((n) => n.generationId === gen.id && n.loadingStatus && n.loadingStatus !== "failed");
+      if (skeletons.length === 0) continue;
+      failedGenerationIds.current.add(gen.id);
+      exploreGenerationIds.current.delete(gen.id);
+      for (const skeleton of skeletons) {
+        dispatch({
+          type: "UPDATE_NODE",
+          id: skeleton.id,
+          transient: true,
+          updates: { loadingStatus: "failed", loadingLabel: `Failed: ${gen.error || "generation failed"}` },
+        });
+        setTimeout(() => dispatch({ type: "REMOVE_NODE", id: skeleton.id }), FAILED_SKELETON_LINGER_MS);
+      }
+    }
+
     for (const gen of history) {
       if (gen.status !== "succeeded" || gen.assets.length === 0) continue;
       if (placedGenerationIds.current.has(gen.id)) continue;
@@ -97,11 +131,16 @@ export function useAutoPlacement({
       placedGenerationIds.current.add(gen.id);
       if (isExploreGeneration) exploreGenerationIds.current.delete(gen.id);
 
-      const genW = gen.width ?? 400;
-      const genH = gen.height ?? 400;
-      const scale = Math.min(400 / genW, 400 / genH, 1);
-      const placementW = Math.round(genW * scale);
-      const placementH = Math.round(genH * scale);
+      const isMesh = isMeshAsset(placeableAssets[0]!);
+      const primaryKind = mediaKindForAsset(placeableAssets[0]!);
+      const defaultEdge = primaryKind === "image" && !isMesh ? 400 : null;
+      const genW = isMesh ? DEFAULT_MESH_FRAME.width : gen.width ?? defaultEdge ?? 0;
+      const genH = isMesh ? DEFAULT_MESH_FRAME.height : gen.height ?? defaultEdge ?? 0;
+      // A 3D model sits in a square frame seen through the board's camera.
+      const { width: placementW, height: placementH } = isMesh ? DEFAULT_MESH_FRAME : placementSize(primaryKind, genW, genH);
+      const meshFields = isMesh ? { title: meshTitle(gen.prompt) } : {};
+      const naturalW = genW > 0 ? genW : placementW;
+      const naturalH = genH > 0 ? genH : placementH;
 
       const existingLoadingNode = nodesRef.current.find(
         (n) => n.generationId === gen.id && n.loadingStatus
@@ -117,8 +156,13 @@ export function useAutoPlacement({
           transient: true,
           updates: {
             src: url,
-            naturalWidth: genW,
-            naturalHeight: genH,
+            type: nodeTypeForAsset(asset),
+            naturalWidth: naturalW,
+            naturalHeight: naturalH,
+            // A skeleton is sized for an image; video and audio results adopt
+            // their own shape once the asset kind is known.
+            ...(primaryKind === "image" && !isMesh ? {} : { width: placementW, height: placementH }),
+            ...meshFields,
             asset,
             loadingStatus: undefined,
             loadingLabel: undefined,
@@ -137,14 +181,17 @@ export function useAutoPlacement({
               transient: true,
               node: {
                 id: crypto.randomUUID(),
+                type: nodeTypeForAsset(extraAsset),
                 src: extraUrl,
                 x: existingLoadingNode.x + (existingLoadingNode.width + 20) * i,
                 y: existingLoadingNode.y,
                 width: existingLoadingNode.width,
                 height: existingLoadingNode.height,
-                naturalWidth: genW,
-                naturalHeight: genH,
+                naturalWidth: naturalW,
+                naturalHeight: naturalH,
                 zIndex: 0,
+                caption: existingLoadingNode.caption,
+                parentFrameId: existingLoadingNode.parentFrameId,
                 generationId: gen.id,
                 asset: extraAsset,
                 placedBy: currentUser ? { userId: currentUser.id, email: currentUser.email } : undefined,
@@ -168,16 +215,18 @@ export function useAutoPlacement({
             transient: i > 0,
             node: {
               id: crypto.randomUUID(),
+              type: nodeTypeForAsset(asset),
               src: url,
               x: pos.x,
               y: pos.y,
               width: placementW,
               height: placementH,
-              naturalWidth: genW,
-              naturalHeight: genH,
+              naturalWidth: naturalW,
+              naturalHeight: naturalH,
               zIndex: 0,
               generationId: gen.id,
               asset,
+              ...meshFields,
               placedBy: currentUser ? { userId: currentUser.id, email: currentUser.email } : undefined,
               prompt: gen.prompt || undefined,
               sourceNodeId: exploreSourceNodeId || undefined,

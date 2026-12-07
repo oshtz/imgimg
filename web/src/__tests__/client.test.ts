@@ -658,7 +658,12 @@ describe("searchProviderModels", () => {
       limit: 5,
       cursor: "c1",
     });
-    expect(mockTauri.searchProviderModels).toHaveBeenCalledWith("fal", "sdxl", 5, "c1");
+    expect(mockTauri.searchProviderModels).toHaveBeenCalledWith("fal", "sdxl", 5, "c1", undefined);
+  });
+
+  it("passes the output kind, so 3D searches the 3D catalogues", async () => {
+    await client.searchProviderModels("http://localhost", "replicate", { assetType: "mesh" });
+    expect(mockTauri.searchProviderModels).toHaveBeenCalledWith("replicate", undefined, undefined, undefined, "mesh");
   });
 });
 

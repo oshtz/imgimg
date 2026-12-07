@@ -7,7 +7,16 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { Asset, CurrentUser, Generation, Model } from "./types";
+import type {
+  Asset,
+  CurrentUser,
+  Generation,
+  LibraryCollection,
+  LibraryTagCount,
+  Model,
+  ModelPrice,
+  SpendSummary,
+} from "./types";
 import type {
   AdminAssetType,
   CanvasStateResponse,
@@ -164,6 +173,8 @@ export async function createGeneration(input: {
   fileInputKeys?: string[];
   promptField?: string;
   presetId?: string;
+  parentGenerationId?: string;
+  toolId?: string;
 }) {
   return invoke<Generation>("create_generation", { input });
 }
@@ -271,11 +282,71 @@ export async function listGallery(params: {
   query?: string;
   limit?: number;
   cursor?: string;
+  favoritesOnly?: boolean;
+  tag?: string;
+  collectionId?: string;
 }) {
   return invoke<{
     items: Generation[];
     nextCursor: string | null;
   }>("list_gallery", { params });
+}
+
+// ──────────── Library ────────────
+
+export async function setGenerationFavorite(id: string, favorite: boolean) {
+  return invoke<void>("set_generation_favorite", { id, favorite });
+}
+
+/** Replace a generation's tags. Resolves to the normalised set that was stored. */
+export async function setGenerationTags(id: string, tags: string[]) {
+  return invoke<string[]>("set_generation_tags", { id, tags });
+}
+
+export async function listLibraryTags() {
+  return invoke<LibraryTagCount[]>("list_library_tags");
+}
+
+export async function listCollections() {
+  return invoke<LibraryCollection[]>("list_collections");
+}
+
+export async function createCollection(name: string) {
+  return invoke<LibraryCollection>("create_collection", { name });
+}
+
+export async function renameCollection(id: string, name: string) {
+  return invoke<void>("rename_collection", { id, name });
+}
+
+export async function deleteCollection(id: string) {
+  return invoke<void>("delete_collection", { id });
+}
+
+export async function setCollectionMembership(collectionId: string, generationIds: string[], member: boolean) {
+  return invoke<void>("set_collection_membership", { collectionId, generationIds, member });
+}
+
+export async function listModelPrices() {
+  return invoke<ModelPrice[]>("list_model_prices");
+}
+
+/** Set the price paid per run of a model, or clear it with `null`. */
+export async function setModelPrice(modelKey: string, usdPerRun: number | null) {
+  return invoke<void>("set_model_price", { modelKey, usdPerRun });
+}
+
+export async function getSpendSummary() {
+  return invoke<SpendSummary>("get_spend_summary");
+}
+
+export async function listGenerationChildren(id: string) {
+  return invoke<Generation[]>("list_generation_children", { id });
+}
+
+/** Store a dropped/pasted media file in the library. */
+export async function importMedia(dataUrl: string, fileName?: string) {
+  return invoke<Generation>("import_media", { dataUrl, fileName });
 }
 
 export async function listGalleryUsers() {
@@ -464,12 +535,13 @@ export async function searchProviderModels(
   provider: string,
   query?: string,
   limit?: number,
-  cursor?: string
+  cursor?: string,
+  assetType?: string
 ) {
   return invoke<{
     models: DiscoveredModel[];
     nextCursor: string | null;
-  }>("search_provider_models", { provider, query, limit, cursor });
+  }>("search_provider_models", { provider, query, limit, cursor, assetType });
 }
 
 export async function getProviderModelDetail(provider: string, modelId: string) {
@@ -689,4 +761,28 @@ export async function getCompareModels() {
 
 export async function getCompareGroups() {
   return invoke<{ groups: import("./api").CompareGroup[] }>("get_compare_groups");
+}
+
+// ──────────── Local MCP server ────────────
+
+export type McpStatus = {
+  enabled: boolean;
+  running: boolean;
+  port: number;
+  url: string;
+  token: string;
+  settingsPath: string;
+  error: string | null;
+};
+
+export async function getMcpStatus() {
+  return invoke<McpStatus>("get_mcp_status");
+}
+
+export async function setMcpEnabled(enabled: boolean, port?: number) {
+  return invoke<McpStatus>("set_mcp_enabled", { enabled, port: port ?? null });
+}
+
+export async function regenerateMcpToken() {
+  return invoke<McpStatus>("regenerate_mcp_token");
 }

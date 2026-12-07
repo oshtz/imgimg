@@ -1,7 +1,7 @@
 import type { DiscoveredModel } from "../../api";
 
 export type ModelChooserProvider = "replicate" | "fal" | "openrouter";
-export type ModelChooserAssetType = "image" | "video" | "audio";
+export type ModelChooserAssetType = "image" | "video" | "audio" | "mesh";
 
 const PROVIDER_LABELS: Record<ModelChooserProvider, string> = {
   replicate: "Replicate",
@@ -19,6 +19,7 @@ const COLLECTION_FOR_ASSET: Record<ModelChooserAssetType, string> = {
   image: "text-to-image",
   video: "text-to-video",
   audio: "text-to-speech",
+  mesh: "3d-models",
 };
 
 export function getProviderLabel(provider: string): string {

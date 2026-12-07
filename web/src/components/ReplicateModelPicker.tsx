@@ -45,9 +45,17 @@ interface ProviderModelPickerProps {
   onUnpin?: (modelId: string) => void;
   /** Use a tighter trigger for compact toolbars/composer rows */
   compact?: boolean;
+  /** A single-line trigger the height of an ordinary small control, for rows of settings. */
+  inline?: boolean;
 }
 
 /** @deprecated Use ProviderModelPicker instead */
+/** The part of a model id after its owner, when the owner is already shown. */
+function modelName(modelId: string, owner: string): string | null {
+  if (modelId === owner) return null;
+  return modelId.startsWith(`${owner}/`) ? modelId.slice(owner.length + 1) : modelId;
+}
+
 type ReplicateModelPickerProps = Omit<ProviderModelPickerProps, "provider">;
 
 function ProviderMark({ provider, label, compact = false }: { provider: string; label: string; compact?: boolean }) {
@@ -130,8 +138,12 @@ function ModelRow({
           </span>
           <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400">
             <span className="truncate">{summary.subtitle}</span>
-            <span className="shrink-0 text-zinc-300 dark:text-zinc-700">/</span>
-            <span className="truncate">{model.modelId}</span>
+            {modelName(model.modelId, summary.subtitle) ? (
+              <>
+                <span className="shrink-0 text-zinc-300 dark:text-zinc-700">/</span>
+                <span className="truncate">{modelName(model.modelId, summary.subtitle)}</span>
+              </>
+            ) : null}
           </span>
           {model.description ? (
             <span className="mt-1 line-clamp-2 text-xs leading-snug text-zinc-500 dark:text-zinc-400">
@@ -185,6 +197,7 @@ export function ProviderModelPicker({
   onPin,
   onUnpin,
   compact = false,
+  inline = false,
 }: ProviderModelPickerProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -318,7 +331,35 @@ export function ProviderModelPicker({
   const selectedSubtitle = selectedSummary?.subtitle ?? providerLabel;
 
   return (
-    <div className="inline-flex w-full min-w-[220px] max-w-[360px] items-stretch">
+    <div
+      className={cn(
+        inline
+          ? // Measured at 96px when the row decides whether to wrap, then grown back to its
+            // full name: a long model name shortens before any setting moves down a line.
+            "group/model relative inline-flex min-w-0 max-w-max shrink grow basis-24 items-center" : "inline-flex w-full min-w-[220px] max-w-[360px] items-stretch",
+      )}
+    >
+      {inline ? (
+        // A chip like the settings beside it. Until a model is chosen it carries
+        // an amber dot: that, not a heavier border, is what says "start here".
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          disabled={disabled}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          title={selectedModelId ? `${selectedTitle} · ${providerLabel}` : `Choose a ${providerLabel} model to generate with`}
+          className={cn(
+            "flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2 text-left text-xs outline-none transition-colors",
+            "hover:bg-zinc-100 focus-visible:ring-2 focus-visible:ring-zinc-400 disabled:cursor-not-allowed disabled:opacity-60 dark:hover:bg-zinc-800",
+            selectedModelId ? "pr-6 text-zinc-700 dark:text-zinc-200" : "font-medium text-zinc-900 dark:text-zinc-100",
+          )}
+        >
+          {!selectedModelId && <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />}
+          <span className="min-w-0 max-w-[180px] truncate">{selectedModelId ? selectedTitle : "Choose model"}</span>
+          {!selectedModelId && <TbChevronDown className="h-3 w-3 shrink-0 text-zinc-400" />}
+        </button>
+      ) : (
       <button
         type="button"
         onClick={() => setOpen(true)}
@@ -327,7 +368,9 @@ export function ProviderModelPicker({
         aria-expanded={open}
         className={cn(
           "flex min-w-0 flex-1 items-center gap-2 border border-zinc-200 bg-white text-left transition-colors",
-          compact ? "h-10 min-h-10 rounded-l-md px-2.5 py-1.5" : "min-h-[40px] rounded-l-lg px-2.5 py-2",
+          compact ? "h-8 px-2" : "min-h-[40px] px-2.5 py-2",
+          // Square on the right only when the clear button sits there.
+          compact ? (selectedModelId ? "rounded-l-md" : "rounded-md") : selectedModelId ? "rounded-l-lg" : "rounded-lg",
           "focus:outline-hidden focus:ring-2 focus:ring-zinc-400/40 focus:ring-offset-2 focus:ring-offset-white dark:focus:ring-offset-black",
           "hover:border-zinc-300 hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-zinc-800 dark:bg-zinc-950 dark:hover:border-zinc-700 dark:hover:bg-zinc-900/50"
         )}
@@ -337,13 +380,28 @@ export function ProviderModelPicker({
           <span className={cn("block truncate text-xs font-semibold text-zinc-950 dark:text-zinc-50", compact ? "leading-4" : "")}>
             {selectedTitle}
           </span>
-          <span className={cn("block truncate text-[11px] text-zinc-500 dark:text-zinc-400", compact ? "leading-3" : "")}>
-            {selectedModelId ? selectedSubtitle : providerLabel}
-          </span>
+          {compact ? null : (
+            <span className="block truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+              {selectedModelId ? selectedSubtitle : "No model chosen yet"}
+            </span>
+          )}
         </span>
         <TbChevronDown className="h-4 w-4 shrink-0 text-zinc-400" />
       </button>
-      {selectedModelId ? (
+      )}
+      {selectedModelId && inline ? (
+        // Sits inside the chip's right edge where the chevron would be.
+        <button
+          type="button"
+          onClick={handleClear}
+          disabled={disabled}
+          title="Clear model selection"
+          aria-label="Clear model selection"
+          className="absolute right-1 flex h-5 w-5 items-center justify-center rounded text-zinc-400 transition-colors hover:bg-zinc-200 hover:text-zinc-700 disabled:cursor-not-allowed disabled:opacity-60 dark:hover:bg-zinc-700 dark:hover:text-zinc-200"
+        >
+          <TbX className="h-3 w-3" />
+        </button>
+      ) : selectedModelId ? (
         <button
           type="button"
           onClick={handleClear}
@@ -352,10 +410,10 @@ export function ProviderModelPicker({
           aria-label="Clear model selection"
           className={cn(
             "flex w-9 shrink-0 items-center justify-center border border-l-0 border-zinc-200 bg-white text-zinc-400 transition-colors hover:text-zinc-700 disabled:cursor-not-allowed disabled:opacity-60 dark:border-zinc-800 dark:bg-zinc-950 dark:hover:text-zinc-200",
-            compact ? "h-10 rounded-r-md" : "rounded-r-lg",
+            compact ? "h-8 w-8 rounded-r-md" : "rounded-r-lg",
           )}
         >
-          <TbX className="h-4 w-4" />
+          <TbX className={compact ? "h-3.5 w-3.5" : "h-4 w-4"} />
         </button>
       ) : null}
 

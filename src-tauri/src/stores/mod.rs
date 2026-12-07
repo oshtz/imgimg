@@ -5,6 +5,7 @@ pub mod canvas_state;
 pub mod chat_thread;
 pub mod enhancer_presets;
 pub mod generation_store;
+pub mod library_store;
 pub mod lora_settings;
 pub mod pinned_workflow;
 pub mod preset_settings;

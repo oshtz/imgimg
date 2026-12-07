@@ -104,7 +104,7 @@ export type WorkflowParameter = {
 export type WorkflowSummary = {
   id: string;
   label: string;
-  outputMode: "single_image" | "full_set" | "layered_image" | "single_audio";
+  outputMode: "single_image" | "full_set" | "layered_image" | "single_audio" | "single_mesh";
   ui: { aspectRatio: boolean; batchSize: boolean; canvasMode?: boolean; lastFrameImage?: boolean };
   supportsImageInput?: boolean;
   requiresImageInput?: boolean;
@@ -268,9 +268,14 @@ export type CanvasChatSseEvent =
   | { type: "done"; finish_reason: string }
   | { type: "error"; message: string };
 
+/** One part of a multi-part chat message (text plus attached images). */
+export type CanvasChatContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } };
+
 export type CanvasChatMessage = {
   role: "user" | "assistant" | "tool";
-  content: string | null;
+  content: string | null | CanvasChatContentPart[];
   tool_calls?: CanvasAgentToolCall[];
   tool_call_id?: string;
 };
@@ -303,6 +308,12 @@ export type CanvasNodeSummary = {
   title?: string;
   parentFrameId?: string;
   locked?: boolean;
+  /** Short label under the node (model, variable values, tool variant). */
+  caption?: string;
+  /** True when the user has this node selected. */
+  selected?: boolean;
+  /** "generating" while the node is still a placeholder. */
+  status?: "generating";
 };
 
 // ========== Model Discovery ==========

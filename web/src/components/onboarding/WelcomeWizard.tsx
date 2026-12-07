@@ -268,7 +268,7 @@ function ProvidersStep(props: {
         type="button"
         onClick={props.onContinue}
         disabled={props.saving}
-        className="rounded-lg bg-zinc-900 px-6 py-2.5 text-sm font-medium text-white transition-colors hover:bg-zinc-800 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
+        className="rounded-lg bg-zinc-900 hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 px-6 py-2.5 text-sm font-medium text-white transition-colors"
       >
         {props.saving ? "Setting up..." : "Continue"}
       </button>
