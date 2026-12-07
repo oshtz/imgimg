@@ -14,7 +14,7 @@ use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::Value;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket};
 use tokio::sync::{watch, Semaphore};
 use tokio::task::JoinHandle;
 
@@ -221,13 +221,27 @@ impl ServerHandle {
     }
 }
 
+/// Listen on the loopback interface. Restarting the server (a new token, a
+/// re-enable) drops its connections, which the OS keeps on the port for a while
+/// in TIME_WAIT. Without SO_REUSEADDR binding the same port again then fails
+/// with "address in use" on macOS and Linux. It still refuses a port another
+/// program is listening on. Windows does not block the re-bind, and there the
+/// option would let another socket take over a port in use, so it is not set.
+fn bind_loopback(port: u16) -> std::io::Result<TcpListener> {
+    let socket = TcpSocket::new_v4()?;
+    #[cfg(not(windows))]
+    socket.set_reuseaddr(true)?;
+    socket.bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
+    socket.listen(1024)
+}
+
 /// Bind to the loopback interface and start serving. Port 0 picks a free port.
 pub async fn start(
     port: u16,
     token: String,
     backend: Arc<dyn ToolBackend>,
 ) -> std::io::Result<ServerHandle> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+    let listener = bind_loopback(port)?;
     let addr = listener.local_addr()?;
     let bound_port = addr.port();
     let token: Arc<str> = Arc::from(token);
