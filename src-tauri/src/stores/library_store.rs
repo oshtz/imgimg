@@ -182,7 +182,7 @@ pub async fn hydrate(pool: &SqlitePool, generations: &mut [Generation]) -> AppRe
     Ok(())
 }
 
-fn push_ids(query: &mut QueryBuilder<'_, Sqlite>, ids: &[String]) {
+fn push_ids(query: &mut QueryBuilder<Sqlite>, ids: &[String]) {
     let mut separated = query.separated(", ");
     for id in ids {
         separated.push_bind(id.clone());

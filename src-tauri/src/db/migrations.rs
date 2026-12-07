@@ -32,8 +32,9 @@ async fn add_column_if_missing(
     if exists {
         return Ok(false);
     }
+    // Table, column and definition come from the migrations below, never from input.
     let stmt = format!("ALTER TABLE {table} ADD COLUMN {column} {column_def}");
-    sqlx::query(&stmt).execute(pool).await?;
+    sqlx::query(sqlx::AssertSqlSafe(stmt)).execute(pool).await?;
     Ok(true)
 }
 
@@ -605,7 +606,8 @@ async fn backup_database_if_populated(
         uuid::Uuid::new_v4()
     ));
     let escaped = backup_path.to_string_lossy().replace('\'', "''");
-    sqlx::query(&format!("VACUUM INTO '{escaped}'"))
+    // The path is ours (app data directory plus a UUID) and its quotes are escaped.
+    sqlx::query(sqlx::AssertSqlSafe(format!("VACUUM INTO '{escaped}'")))
         .execute(pool)
         .await?;
     log::info!("Created pre-migration backup at {}", backup_path.display());
