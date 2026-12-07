@@ -83,13 +83,7 @@ impl McpController {
         if !inner.settings.enabled {
             return;
         }
-        match http::start(
-            inner.settings.port,
-            inner.settings.token.clone(),
-            self.backend.clone(),
-        )
-        .await
-        {
+        match self.start_server(inner).await {
             Ok(server) => {
                 log::info!("MCP server listening on {}", server.addr);
                 inner.server = Some(server);
@@ -104,6 +98,29 @@ impl McpController {
                 } else {
                     format!("Could not start: {error}")
                 });
+            }
+        }
+    }
+
+    /// Start on the configured port. A port the server has only just released
+    /// (a new token, off and on, a quick relaunch) can still read as in use for
+    /// a moment, so "in use" is retried for about half a second before it is
+    /// reported; a port another program holds is reported after that.
+    async fn start_server(&self, inner: &Inner) -> std::io::Result<ServerHandle> {
+        let mut attempts = 0;
+        loop {
+            let result = http::start(
+                inner.settings.port,
+                inner.settings.token.clone(),
+                self.backend.clone(),
+            )
+            .await;
+            match result {
+                Err(error) if error.kind() == std::io::ErrorKind::AddrInUse && attempts < 10 => {
+                    attempts += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                other => return other,
             }
         }
     }
@@ -214,7 +231,7 @@ mod tests {
         let before = controller.configure(true, Some(port)).await.unwrap();
         let after = controller.regenerate_token().await.unwrap();
         assert_ne!(before.token, after.token);
-        assert!(after.running);
+        assert!(after.running, "server did not restart: {:?}", after.error);
         assert_eq!(ping(&after, &before.token).await.unwrap(), 401);
         assert_eq!(ping(&after, &after.token).await.unwrap(), 200);
         controller.configure(false, None).await.unwrap();
@@ -251,7 +268,7 @@ mod tests {
         let second = McpController::new(dir.clone(), Arc::new(NullBackend));
         second.start_if_enabled().await;
         let status = second.status().await;
-        assert!(status.running);
+        assert!(status.running, "server did not restart: {:?}", status.error);
         assert_eq!(status.token, on.token);
         assert_eq!(ping(&status, &status.token).await.unwrap(), 200);
         second.configure(false, None).await.unwrap();
