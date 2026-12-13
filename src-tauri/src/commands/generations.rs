@@ -134,44 +134,24 @@ pub async fn retry_generation(state: State<'_, AppState>, id: String) -> AppResu
         )));
     }
 
-    let params = generation.workflow_params.clone();
-    let provider_model = |key: &str| {
-        params
-            .as_ref()
-            .and_then(|value| value.get(key))
-            .and_then(|value| value.as_str())
-            .map(str::to_string)
-    };
-    let replicate_model = provider_model("_replicate_model");
-    let fal_model = provider_model("_fal_model");
-    let openrouter_model = provider_model("_openrouter_model");
-    let input = CreateGenerationInput {
-        prompt: generation.prompt,
-        workflow_id: generation.workflow_used,
-        model_id: Some(generation.model_id),
-        seed: Some(generation.seed),
-        width: generation.width,
-        height: generation.height,
-        aspect_ratio: params
-            .as_ref()
-            .and_then(|value| value.get("aspect_ratio"))
-            .and_then(|value| value.as_str())
-            .map(str::to_string),
-        batch_size: generation.batch_size,
-        image: generation.image_input_url,
-        images: None,
-        workflow_params: params,
-        replicate_model,
-        fal_model,
-        openrouter_model,
-        file_input_keys: None,
-        prompt_field: None,
-        preset_id: None,
-        parent_generation_id: generation.library.parent_generation_id.clone(),
-        tool_id: generation.library.tool_id.clone(),
-    };
-    let ctx = DispatchContext::from_state(&state);
-    generation_dispatch::dispatch_generation(&ctx, input).await
+    let input = generation_dispatch::restore_input(&state.db, &state.storage, generation).await?;
+    create_generation(state, input).await
+}
+
+#[tauri::command]
+pub async fn replay_generation(
+    state: State<'_, AppState>,
+    id: String,
+    prompt: String,
+    seed: i64,
+) -> AppResult<Generation> {
+    let generation = generation_store::get(&state.db, &id)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("Generation not found: {id}")))?;
+    let input =
+        generation_dispatch::replay_input(&state.db, &state.storage, generation, prompt, seed)
+            .await?;
+    create_generation(state, input).await
 }
 
 #[tauri::command]

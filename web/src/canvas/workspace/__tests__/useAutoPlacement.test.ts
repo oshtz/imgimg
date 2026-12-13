@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import React from "react";
+import { getGeneration } from "../../../tauri-api";
+vi.mock("../../../tauri-api", () => ({ getGeneration: vi.fn() }));
 import { useAutoPlacement } from "../useAutoPlacement";
 import type { Asset, Generation } from "../../../types";
 import type { CanvasNode } from "../../types";
@@ -91,7 +93,6 @@ function makeParams(overrides: Record<string, any> = {}) {
     assetUrl: vi.fn((asset: Asset) => `http://localhost/${asset.url}`),
     dispatch: vi.fn(),
     currentUser: { id: "user-1", email: "test@test.com" },
-    exploreGenerationIds: { current: new Map<string, string>() } as React.MutableRefObject<Map<string, string>>,
     pendingInpaintOps: { current: new Map<string, { nodeId: string; prevAssetCount: number }>() } as React.MutableRefObject<Map<string, { nodeId: string; prevAssetCount: number }>>,
     ...overrides,
   };
@@ -106,6 +107,113 @@ beforeEach(() => {
 });
 
 describe("useAutoPlacement", () => {
+  it("fills a re-opened grid cell from history without chat or session state", () => {
+    const slot = makeNode({ generationId: "gen-1", loadingStatus: "running", parentFrameId: "board", sourceNodeId: "source" });
+    const params = makeParams({ history: [makeGeneration()], nodes: [slot] });
+    renderHook(() => useAutoPlacement(params));
+    expect(params.dispatch).toHaveBeenCalledWith(expect.objectContaining({
+      type: "UPDATE_NODE", id: slot.id, transient: true,
+      updates: expect.objectContaining({ src: expect.stringContaining("test.png"), loadingStatus: undefined }),
+    }));
+  });
+
+  it.each(["failed", "interrupted", "cancelled"] as const)("retains %s cells for manual retry", (status) => {
+    vi.useFakeTimers();
+    try {
+      const params = makeParams({
+        history: [makeGeneration({ status, error: "provider stopped", assets: [] })],
+        nodes: [makeNode({ generationId: "gen-1", loadingStatus: "running" })],
+      });
+      renderHook(() => useAutoPlacement(params));
+      vi.advanceTimersByTime(9000);
+      expect(params.dispatch).toHaveBeenCalledTimes(1);
+      expect(params.dispatch.mock.calls[0][0]).toMatchObject({
+        type: "UPDATE_NODE", transient: true, updates: { loadingStatus: "failed", loadingLabel: expect.stringMatching(new RegExp(status, "i")) },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("looks up a saved cell outside recent history", async () => {
+    vi.mocked(getGeneration).mockResolvedValueOnce(makeGeneration());
+    const params = makeParams({ nodes: [makeNode({ generationId: "gen-1", loadingStatus: "queued" })] });
+    renderHook(() => useAutoPlacement(params));
+    await waitFor(() => expect(params.dispatch).toHaveBeenCalledTimes(1));
+    expect(getGeneration).toHaveBeenCalledWith("gen-1");
+    expect(params.dispatch.mock.calls[0][0].updates.src).toContain("test.png");
+  });
+
+  it.each(["queued", "running", "cancel_requested"] as const)("recovers a missed completion for stale %s history", async (status) => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(getGeneration).mockResolvedValueOnce(makeGeneration());
+      const params = makeParams({
+        history: [makeGeneration({ status, assets: [] })],
+        nodes: [makeNode({ generationId: "gen-1", loadingStatus: status === "queued" ? "queued" : "running" })],
+      });
+      const { unmount } = renderHook(() => useAutoPlacement(params));
+      expect(getGeneration).not.toHaveBeenCalled();
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(getGeneration).toHaveBeenCalledTimes(1);
+      expect(params.dispatch).toHaveBeenCalledWith(expect.objectContaining({
+        id: "node-1", updates: expect.objectContaining({ src: expect.stringContaining("test.png") }),
+      }));
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("backs off on a running job and retains a recovered failure despite stale history", async () => {
+    vi.useFakeTimers();
+    try {
+      const running = makeGeneration({ status: "running", assets: [] });
+      vi.mocked(getGeneration).mockResolvedValueOnce(running)
+        .mockResolvedValueOnce(makeGeneration({ status: "failed", assets: [], error: "timed out" }));
+      const slot = makeNode({ generationId: running.id, loadingStatus: "running" });
+      const params = makeParams({ history: [running], nodes: [slot] });
+      const { rerender, unmount } = renderHook(useAutoPlacement, { initialProps: params });
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(getGeneration).toHaveBeenCalledTimes(1);
+      await act(() => vi.advanceTimersByTimeAsync(50_000));
+      expect(getGeneration).toHaveBeenCalledTimes(2);
+      const updates = params.dispatch.mock.calls[0][0].updates;
+      expect(updates).toMatchObject({ loadingStatus: "failed", loadingLabel: "Failed: timed out" });
+      rerender({ ...params, nodes: [{ ...slot, ...updates }] });
+      expect(params.dispatch).toHaveBeenCalledTimes(1);
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels the fallback lookup when an event finishes the job", async () => {
+    vi.useFakeTimers();
+    try {
+      const params = makeParams({
+        history: [makeGeneration({ status: "running", assets: [] })],
+        nodes: [makeNode({ generationId: "gen-1", loadingStatus: "running" })],
+      });
+      const { rerender } = renderHook(useAutoPlacement, { initialProps: params });
+      rerender({ ...params, history: [makeGeneration()] });
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(getGeneration).not.toHaveBeenCalled();
+      expect(params.dispatch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("doesn't recreate a removed chat cell when the job finishes", () => {
+    const msg = makeChatMessage("gen-1");
+    Object.assign(msg.toolCalls[0]!.result, { nodeId: "removed" });
+    const params = makeParams({ chatMessages: [msg], history: [makeGeneration({ status: "running" })] });
+    const { rerender } = renderHook(useAutoPlacement, { initialProps: params });
+    rerender({ ...params, history: [makeGeneration()] });
+    expect(params.dispatch).not.toHaveBeenCalled();
+  });
+
   it("does nothing when loading=true", () => {
     const gen = makeGeneration();
     const params = makeParams({
@@ -253,27 +361,14 @@ describe("useAutoPlacement", () => {
     expect(params.dispatch).not.toHaveBeenCalled();
   });
 
-  it("handles explore generations (via exploreGenerationIds ref)", () => {
-    const gen = makeGeneration({ id: "gen-explore" });
-    const exploreMap = new Map<string, string>();
-    exploreMap.set("gen-explore", "source-node-1");
-
-    const params = makeParams({
-      history: [gen],
-      chatMessages: [],
-      exploreGenerationIds: { current: exploreMap },
-    });
-
+  it("preserves the source of an explored cell for extra results", () => {
+    const gen = makeGeneration({ id: "gen-explore", assets: [makeAsset(), makeAsset({ id: "second" })] });
+    const slot = makeNode({ generationId: gen.id, sourceNodeId: "source-node-1", loadingStatus: "running" });
+    const params = makeParams({ history: [gen], nodes: [slot] });
     renderHook(() => useAutoPlacement(params));
-
-    const addCalls = params.dispatch.mock.calls.filter(
-      ([a]: any) => a.type === "ADD_NODE"
-    );
-    expect(addCalls).toHaveLength(1);
-    expect(addCalls[0][0].node.sourceNodeId).toBe("source-node-1");
-
-    // Should remove from exploreGenerationIds after placement
-    expect(exploreMap.has("gen-explore")).toBe(false);
+    expect(params.dispatch).toHaveBeenCalledWith(expect.objectContaining({
+      type: "ADD_NODE", node: expect.objectContaining({ sourceNodeId: "source-node-1" }),
+    }));
   });
 
   it("places multiple assets from one generation side by side when skeleton exists", () => {
@@ -403,19 +498,17 @@ describe("useAutoPlacement", () => {
 
   it("uses default width/height (400) when gen.width and gen.height are null", () => {
     const gen = makeGeneration({ id: "gen-dim", width: undefined, height: undefined });
-    const exploreMap = new Map<string, string>();
-    exploreMap.set("gen-dim", "src");
 
     const params = makeParams({
       loading: true,
       history: [],
-      chatMessages: [],
-      exploreGenerationIds: { current: exploreMap },
+      chatMessages: [makeChatMessage(gen.id)],
     });
     const { rerender } = renderHook(
       (props: any) => useAutoPlacement(props),
       { initialProps: params }
     );
+    rerender({ ...params, loading: false, history: [makeGeneration({ id: gen.id, status: "running" })] });
     rerender({ ...params, loading: false, history: [gen] });
 
     const addCalls = params.dispatch.mock.calls.filter(
@@ -429,19 +522,17 @@ describe("useAutoPlacement", () => {
 
   it("sets prompt to undefined when gen.prompt is empty string", () => {
     const gen = makeGeneration({ id: "gen-ep", prompt: "" });
-    const exploreMap = new Map<string, string>();
-    exploreMap.set("gen-ep", "src");
 
     const params = makeParams({
       loading: true,
       history: [],
-      chatMessages: [],
-      exploreGenerationIds: { current: exploreMap },
+      chatMessages: [makeChatMessage(gen.id)],
     });
     const { rerender } = renderHook(
       (props: any) => useAutoPlacement(props),
       { initialProps: params }
     );
+    rerender({ ...params, loading: false, history: [makeGeneration({ id: gen.id, status: "running" })] });
     rerender({ ...params, loading: false, history: [gen] });
 
     const addCalls = params.dispatch.mock.calls.filter(
@@ -453,20 +544,18 @@ describe("useAutoPlacement", () => {
 
   it("sets placedBy to undefined when currentUser is null", () => {
     const gen = makeGeneration({ id: "gen-cu" });
-    const exploreMap = new Map<string, string>();
-    exploreMap.set("gen-cu", "src");
 
     const params = makeParams({
       loading: true,
       history: [],
-      chatMessages: [],
+      chatMessages: [makeChatMessage(gen.id)],
       currentUser: null,
-      exploreGenerationIds: { current: exploreMap },
     });
     const { rerender } = renderHook(
       (props: any) => useAutoPlacement(props),
       { initialProps: params }
     );
+    rerender({ ...params, loading: false, history: [makeGeneration({ id: gen.id, status: "running" })] });
     rerender({ ...params, loading: false, history: [gen] });
 
     const addCalls = params.dispatch.mock.calls.filter(
@@ -476,21 +565,19 @@ describe("useAutoPlacement", () => {
     expect(addCalls[0][0].node.placedBy).toBeUndefined();
   });
 
-  it("sets sourceNodeId to undefined when exploreSourceNodeId is empty string", () => {
+  it("sets sourceNodeId to undefined for a chat generation", () => {
     const gen = makeGeneration({ id: "gen-explore" });
-    const exploreMap = new Map<string, string>();
-    exploreMap.set("gen-explore", "");
 
     const params = makeParams({
       loading: true,
       history: [],
-      chatMessages: [],
-      exploreGenerationIds: { current: exploreMap },
+      chatMessages: [makeChatMessage(gen.id)],
     });
     const { rerender } = renderHook(
       (props: any) => useAutoPlacement(props),
       { initialProps: params }
     );
+    rerender({ ...params, loading: false, history: [makeGeneration({ id: gen.id, status: "running" })] });
     rerender({ ...params, loading: false, history: [gen] });
 
     const addCalls = params.dispatch.mock.calls.filter(
@@ -508,19 +595,17 @@ describe("useAutoPlacement", () => {
         makeAsset({ id: "a2", isActive: true, url: "/img2.png", generationId: "gen-ia" }),
       ],
     });
-    const exploreMap = new Map<string, string>();
-    exploreMap.set("gen-ia", "src");
 
     const params = makeParams({
       loading: true,
       history: [],
-      chatMessages: [],
-      exploreGenerationIds: { current: exploreMap },
+      chatMessages: [makeChatMessage(gen.id)],
     });
     const { rerender } = renderHook(
       (props: any) => useAutoPlacement(props),
       { initialProps: params }
     );
+    rerender({ ...params, loading: false, history: [makeGeneration({ id: gen.id, status: "running" })] });
     rerender({ ...params, loading: false, history: [gen] });
 
     const addCalls = params.dispatch.mock.calls.filter(
@@ -531,7 +616,6 @@ describe("useAutoPlacement", () => {
   });
 
   it("falls back to {x:0,y:0} when positions array is shorter than assets", () => {
-    // Use an explore generation so initial seed doesn't pre-place it
     mockedFindPositions.mockReturnValueOnce([{ x: 100, y: 200 }]);
 
     const gen = makeGeneration({
@@ -541,15 +625,12 @@ describe("useAutoPlacement", () => {
         makeAsset({ id: "a2", url: "/img2.png", generationId: "gen-pos" }),
       ],
     });
-    const exploreMap = new Map<string, string>();
-    exploreMap.set("gen-pos", "src-node");
 
     // First render while loading to prevent initial seed
     const params = makeParams({
       loading: true,
       history: [],
-      chatMessages: [],
-      exploreGenerationIds: { current: exploreMap },
+      chatMessages: [makeChatMessage(gen.id)],
     });
 
     const { rerender } = renderHook(
@@ -557,7 +638,7 @@ describe("useAutoPlacement", () => {
       { initialProps: params }
     );
 
-    // Now stop loading and provide the completed gen
+    rerender({ ...params, loading: false, history: [makeGeneration({ id: gen.id, status: "running" })] });
     rerender({
       ...params,
       loading: false,
@@ -605,8 +686,6 @@ describe("useAutoPlacement", () => {
       makeAsset({ id: "a2", url: "/img2.png" }),
     ];
     const gen = makeGeneration({ assets, prompt: "" });
-    const exploreMap = new Map<string, string>();
-    exploreMap.set("gen-1", "");
     const existingNode = makeNode({
       id: "skel-1",
       generationId: "gen-1",
@@ -619,7 +698,6 @@ describe("useAutoPlacement", () => {
       nodes: [existingNode],
       chatMessages: [],
       currentUser: null,
-      exploreGenerationIds: { current: exploreMap },
     });
 
     renderHook(() => useAutoPlacement(params));

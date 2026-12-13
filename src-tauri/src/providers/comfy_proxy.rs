@@ -81,9 +81,17 @@ impl ComfyProxy {
 
     // ── Upload ──
 
-    /// Upload an image to ComfyUI from a data URL. Returns the filename.
+    /// Upload an image to ComfyUI from a data URL or a local storage URL.
     pub async fn upload_image(&self, image_data_url: &str) -> AppResult<String> {
-        let (bytes, content_type) = crate::providers::common::parse_data_url(image_data_url)?;
+        let (bytes, content_type) = if self.storage.is_storage_url(image_data_url) {
+            let ext = image_data_url.rsplit('.').next().unwrap_or("png");
+            (
+                self.storage.get_buffer(image_data_url).await?,
+                crate::providers::common::infer_content_type(ext).to_owned(),
+            )
+        } else {
+            crate::providers::common::parse_data_url(image_data_url)?
+        };
         let ext = match content_type.as_str() {
             "image/png" => "png",
             "image/jpeg" | "image/jpg" => "jpg",

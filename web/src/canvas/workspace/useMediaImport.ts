@@ -94,6 +94,7 @@ export function useMediaImport({ apiBaseUrl, assetUrl, dispatch, currentUser }: 
           transient: true,
           updates: { ...fields, loadingStatus: undefined, loadingLabel: undefined },
         });
+        return nodeId;
       } catch (err) {
         if (kind === "image" && natural) {
           // Outside the desktop app (or if storing failed) keep the image
@@ -104,7 +105,7 @@ export function useMediaImport({ apiBaseUrl, assetUrl, dispatch, currentUser }: 
             transient: true,
             updates: { src: objectUrl, loadingStatus: undefined, loadingLabel: undefined },
           });
-          return;
+          return nodeId;
         }
         URL.revokeObjectURL(objectUrl);
         dispatch({
@@ -151,5 +152,11 @@ export function useMediaImport({ apiBaseUrl, assetUrl, dispatch, currentUser }: 
     [assetUrl, dispatch, currentUser],
   );
 
-  return { importFiles, placeLibraryItem };
+  async function attachImages(files: File[], center: { x: number; y: number }) {
+    const ids = await Promise.all(files.map((file, index) => importFile(file, staggered(center, index))));
+    if (ids.some(Boolean)) dispatch({ type: "SELECT_NODES", ids: ids.filter(Boolean) });
+    return ids.every(Boolean);
+  }
+
+  return { importFiles, placeLibraryItem, attachImages };
 }

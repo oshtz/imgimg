@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { renderHook, act } from "@testing-library/react";
-import React from "react";
 import { useExplore } from "../useExplore";
 import type { Generation } from "../../../types";
 
@@ -72,7 +71,6 @@ function makeParams(overrides: Record<string, any> = {}) {
     history: [makeGeneration()] as Generation[],
     dispatch: vi.fn(),
     onRegisterGeneration: vi.fn(),
-    exploreGenerationIds: { current: new Map<string, string>() } as React.MutableRefObject<Map<string, string>>,
     setExplorePopoverOpen: vi.fn(),
     ...overrides,
   };
@@ -178,8 +176,7 @@ describe("useExplore", () => {
       expect(updateCalls[0][0].updates.loadingStatus).toBe("running");
       expect(updateCalls[0][0].updates.generationId).toBe("new-gen-1");
 
-      // Should register explore generation IDs
-      expect(params.exploreGenerationIds.current.size).toBe(2);
+      expect(mockedCreateGeneration.mock.calls[0][1].parentGenerationId).toBe("gen-1");
 
       // Should call onRegisterGeneration
       expect(params.onRegisterGeneration).toHaveBeenCalledTimes(2);

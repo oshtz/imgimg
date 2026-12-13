@@ -74,15 +74,15 @@ describe("selection bar and right-click menu", () => {
     render(createElement(NodeActionBar, { nodes: [image], viewport, actions, onAction, alignOpen: false, onAlignOpenChange: vi.fn() }));
     const bar = screen.getByRole("toolbar", { name: "Selection" });
     expect([...bar.querySelectorAll(":scope > button")].map((button) => button.getAttribute("aria-label"))).toEqual([
-      "Tools", "Variations", "Crop", "Inpaint", "Delete",
+      "Tools", "History", "Variations", "Crop", "Delete",
     ]);
     fireEvent.click(screen.getByRole("button", { name: "Crop" }));
     expect(onAction).toHaveBeenLastCalledWith("crop");
 
     expect(screen.queryByRole("menuitem", { name: "Upscale" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "More actions" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Rerun with the same settings" }));
-    expect(onAction).toHaveBeenLastCalledWith("rerun");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Load prompt and model" }));
+    expect(onAction).toHaveBeenLastCalledWith("reuse-settings");
     expect(screen.queryByRole("menu")).toBeNull();
   });
 

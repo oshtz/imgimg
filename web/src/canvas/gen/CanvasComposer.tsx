@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from "react";
-import { TbArrowUp, TbColumns, TbCube, TbLoader2, TbMusic, TbPhoto, TbPlus, TbVideo, TbX } from "react-icons/tb";
-import type { ApiBaseUrl, DiscoveredModel, ProviderStatus, WorkflowSummary } from "../../api";
+import { TbAdjustmentsHorizontal, TbArrowUp, TbColumns, TbCube, TbLoader2, TbMessageCircle, TbMusic, TbPhoto, TbPlus, TbVideo, TbX } from "react-icons/tb";
+import type { ApiBaseUrl, DiscoveredModel, ProviderStatus, UserPreset, WorkflowSummary } from "../../api";
 import { ProviderModelPicker } from "../../components/ReplicateModelPicker";
 import { ChipSelect, chipClass } from "../../components/ui/ChipSelect";
 import { usePersistedState } from "../../hooks/usePersistedState";
@@ -8,11 +8,10 @@ import { cn } from "../../utils/cn";
 import type { CanvasNode } from "../types";
 import {
   activeTarget,
-  aspectRatioOptions,
+  sharedRatios,
   availableKinds,
   comparisonTargets,
   DEFAULT_COMPOSER_SETTINGS,
-  effectiveAspectRatio,
   effectiveKind,
   MAX_COMPARE_TARGETS,
   MAX_COUNT,
@@ -25,13 +24,22 @@ import {
   workflowsForKind,
   type ComposerSettings,
 } from "./composerState";
+import { PresetPicker } from "../../components/prompt/PresetPicker";
+import type { CanvasThread } from "./useCanvasThread";
+import { CanvasComparison } from "./CanvasComparison";
+import { CanvasPromptField, usePromptDraft } from "./CanvasPromptField";
+import type { Model, SavedPrompt } from "../../types";
+import { GenerationInspector } from "./GenerationInspector";
+import { resolveSettings, type ParameterValues } from "./inspector";
+import { ReferenceStrip } from "./ReferenceStrip";
+import { useRunEstimate } from "./useRunEstimate";
+import { loadModelInputSpec, modelReferenceLimit, type ModelInputSpec } from "./modelSpec";
 import { isReferenceCandidate } from "./referenceImages";
 import type { RunRequest } from "./runPlan";
 import { applySeedSettings, type ComposerSeed } from "./rerun";
 import {
   dynamicProviderFor,
   pinnedModelsKey,
-  referenceLimit,
   targetKey,
   targetLabel,
   targetProblem,
@@ -43,6 +51,12 @@ import type { RunOutcome } from "./useCanvasGenerate";
 type Props = {
   apiBaseUrl: ApiBaseUrl;
   workflows: WorkflowSummary[];
+  models?: Model[];
+  savedPrompts?: SavedPrompt[];
+  presets?: UserPreset[];
+  thread?: CanvasThread;
+  onAttachImages?: (files: File[]) => void;
+  barHeight?: number;
   providerStatus: ProviderStatus | null;
   selectedNodes: CanvasNode[];
   run: (request: RunRequest) => Promise<RunOutcome>;
@@ -80,7 +94,7 @@ const field =
 /** About five lines of prompt before the box scrolls. */
 const PROMPT_MAX_HEIGHT = 112;
 
-export function CanvasComposer({ apiBaseUrl, workflows, providerStatus, selectedNodes, run, busy, rightInset = 0, leftInset = 0, sidePadding = 64, onHeightChange, seed }: Props) {
+export function CanvasComposer({ apiBaseUrl, workflows, providerStatus, selectedNodes, run, busy, savedPrompts, presets, thread, onAttachImages, models = [], barHeight = 116, rightInset = 0, leftInset = 0, sidePadding = 64, onHeightChange, seed }: Props) {
   const [stored, setStored] = usePersistedState<ComposerSettings>("imgimg.canvas.composer.v1", DEFAULT_COMPOSER_SETTINGS);
   const settings = useMemo(() => sanitizeComposerSettings(stored), [stored]);
   const update = useCallback(
@@ -92,9 +106,11 @@ export function CanvasComposer({ apiBaseUrl, workflows, providerStatus, selected
     {},
   );
 
-  const [prompt, setPrompt] = useState("");
   const [variableText, setVariableText] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
+  const draft = usePromptDraft(apiBaseUrl, setError);
+  const { prompt, setPrompt, enhancing } = draft;
+  const [presetId, setPresetId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [useReferences, setUseReferences] = useState(true);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -125,7 +141,12 @@ export function CanvasComposer({ apiBaseUrl, workflows, providerStatus, selected
   useEffect(() => {
     if (!seed) return;
     setPrompt(seed.prompt);
-    // A rerun also brings back the workflow, model and aspect ratio that made the result.
+    setError(null);
+    setNotice(null);
+    if (seed.edit) {
+      setUseReferences(true);
+      update((current) => ({ ...current, kind: "image", count: 1, extraTargets: [] }));
+    }
     if (seed.workflowId) update((current) => applySeedSettings(current, seed, runnableWorkflows(workflows, providerStatus)));
     textareaRef.current?.focus();
     // Only a new key means "apply this prompt"; edits afterwards are the user's.
@@ -140,35 +161,87 @@ export function CanvasComposer({ apiBaseUrl, workflows, providerStatus, selected
   const extras = useMemo(() => comparisonTargets(settings, runnable), [settings, runnable]);
   const workflow = target?.workflow ?? null;
   const provider = workflow ? dynamicProviderFor(workflow) : null;
-  const aspectOptions = aspectRatioOptions(workflow);
-  const aspectRatio = effectiveAspectRatio(settings, workflow);
+  const [showComparison, setShowComparison] = useState(false);
 
-  const candidates = useMemo(() => selectedNodes.filter(isReferenceCandidate), [selectedNodes]);
-  const limit = workflow ? referenceLimit(workflow) : 0;
-  const references = useReferences && limit > 0 ? candidates.slice(0, limit) : [];
-  // Re-arm references whenever the selection changes.
-  const selectionKey = candidates.map((node) => node.id).join(",");
-  useEffect(() => setUseReferences(true), [selectionKey]);
+  const selected = useMemo(() => selectedNodes.filter(isReferenceCandidate), [selectedNodes]);
+  const [order, setOrder] = useState<string[]>([]);
+  const selectionKey = selected.map((node) => node.id).join(",");
+  useEffect(() => {
+    setUseReferences(true);
+    setOrder([]);
+  }, [selectionKey]);
+  const candidates = order.length === selected.length
+    ? order.map((id) => selected.find((node) => node.id === id)).filter((node): node is CanvasNode => !!node)
+    : selected;
+  const targets = useMemo(() => target ? [target, ...extras] : [], [target, extras]);
+  const [specs, setSpecs] = useState<Record<string, ModelInputSpec>>({});
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [values, setValues] = useState<ParameterValues>({});
+  const currentKey = target ? targetKey(target) : "";
+  useEffect(() => { setValues({}); setPresetId(null); }, [currentKey, seed?.key]);
+  const preset = workflow?.supportsPresets ? presets?.find((item) => item.id === presetId) : undefined;
+  const presetImages = preset?.image_count ?? 0;
+  const resolved = workflow ? resolveSettings(workflow, specs[currentKey], values) : null;
+  const overrides = preset
+    ? { ...resolved?.settings, presetId: preset.id, presetImageCount: presetImages }
+    : resolved?.settings;
+  const settingsError = resolved?.error;
+  const customSize = overrides?.width || overrides?.height || overrides?.workflowParams?.image_size;
+  const { options: aspectOptions, conflict } = sharedRatios(customSize ? extras : targets);
+  const aspectRatio = aspectOptions.includes(settings.aspectRatio) ? settings.aspectRatio : aspectOptions[0];
+  const hasOverrides = Object.keys(values).length > 0;
+  const checking = useReferences && selected.length > 0;
+  useEffect(() => {
+    if (!checking && !inspectorOpen && !presetImages) return;
+    let active = true;
+    const lookups = checking ? targets : targets.slice(0, 1);
+    void Promise.all(lookups.map(async (item) =>
+      [targetKey(item), await loadModelInputSpec(apiBaseUrl, item)] as const,
+    )).then((entries) => { if (active) setSpecs(Object.fromEntries(entries)); });
+    return () => { active = false; };
+  }, [apiBaseUrl, checking, inspectorOpen, targets, presetImages]);
+
+  // Comparisons must use the same ordered inputs on every target.
+  const limits = targets.map((item) => modelReferenceLimit(item, specs[targetKey(item)]));
+  const primaryLimit = limits[0] ?? 0;
+  const limit = targets.length ? Math.min(...limits) : 0;
+  const references = useReferences ? candidates.slice(0, limit) : [];
+  const incompatible = checking ? targets[limits.indexOf(0)] : undefined;
+  const checkingModel = targets.some((item) => (checking || (item === target && presetImages > 0)) &&
+    item.providerModelId && ["fal", "replicate"].includes(item.workflow.engine ?? "") && !specs[targetKey(item)],
+  );
 
   const summary = useMemo(
     () => summarizeRun(prompt, variableText, 1 + extras.length, settings.count),
     [prompt, variableText, extras.length, settings.count],
   );
 
+  const estimate = useRunEstimate(targets, summary.total);
   const problem = useMemo(() => {
     if (!target) return "Connect a provider in Settings to start generating.";
-    for (const item of [target, ...extras]) {
-      const issue = targetProblem(item, references.length);
+    if (settingsError) return settingsError;
+    if (thread?.active && thread.status !== "ready") return "Thread storage is unavailable.";
+    if (thread?.active && (kind !== "image" || extras.length || summary.total > 1)) {
+      return "Use one image per turn or leave the thread to run a grid.";
+    }
+    if (conflict) return "These models have no aspect ratio in common. Change the comparison.";
+    if (checkingModel) return "Checking model inputs…";
+    if (incompatible) return `${targetLabel(incompatible)} cannot use these images. Choose an edit model or turn off references.`;
+    if (presetImages && references.length + presetImages > primaryLimit) {
+      return "The preset and selection exceed this model’s image limit. Clear the preset or reduce the selection.";
+    }
+    for (const item of targets) {
+      const issue = targetProblem(item, references.length + (item === target ? presetImages : 0));
       if (issue) return issue;
     }
     return null;
-  }, [target, extras, references.length]);
+  }, [target, targets, references.length, incompatible, checkingModel, settingsError, presetImages, primaryLimit, conflict, thread?.active, thread?.status, kind, extras.length, summary.total]);
 
   const needsModel = Boolean(target?.workflow.dynamicModel && !target.providerModelId?.trim());
   // Until there is something to generate, the model button says what is missing on its own.
   const shownProblem = needsModel && !prompt.trim() ? null : problem;
   const promptMissing = !prompt.trim() && workflow?.promptRequired !== false;
-  const canRun = Boolean(target) && !problem && !promptMissing && summary.missing.length === 0 && !busy;
+  const canRun = Boolean(target) && !problem && !promptMissing && summary.missing.length === 0 && !busy && !enhancing;
 
   const submit = useCallback(async () => {
     if (!target || !canRun) return;
@@ -176,7 +249,7 @@ export function CanvasComposer({ apiBaseUrl, workflows, providerStatus, selected
     setNotice(null);
     const outcome = await run({
       prompt: prompt.trim(),
-      targets: [target, ...extras],
+      targets: overrides && Object.keys(overrides).length ? [{ ...target, settings: overrides }, ...extras] : targets,
       count: settings.count,
       aspectRatio,
       variableValues: summary.variables.length > 0 ? summary.values : undefined,
@@ -195,7 +268,7 @@ export function CanvasComposer({ apiBaseUrl, workflows, providerStatus, selected
     if (outcome.plan.truncated) notes.push(`limited to ${outcome.plan.jobs.length} of ${outcome.plan.requested}`);
     setNotice(notes.length > 0 ? notes.join(" · ") : null);
     setPrompt("");
-  }, [target, canRun, run, prompt, extras, settings.count, aspectRatio, summary, references]);
+  }, [target, canRun, run, prompt, targets, overrides, extras, settings.count, aspectRatio, summary, references, setPrompt]);
 
   const pinnedKey = workflow ? pinnedModelsKey(workflow) : "";
   const pinned = pinnedByKey[pinnedKey] ?? [];
@@ -203,6 +276,35 @@ export function CanvasComposer({ apiBaseUrl, workflows, providerStatus, selected
   const buttonLabel = summary.total > 1 ? `Generate ${summary.total}` : "Generate";
 
   return (
+    <>
+    {showComparison && (
+      <CanvasComparison apiBaseUrl={apiBaseUrl} providerStatus={providerStatus} workflows={kindWorkflows} targets={targets}
+        onClose={() => setShowComparison(false)}
+        onApply={([first, ...others]) => {
+          update((current) => ({
+            ...current,
+            workflowByKind: { ...current.workflowByKind, image: first.workflow.id },
+            modelByWorkflow: first.providerModelId
+              ? { ...current.modelByWorkflow, [first.workflow.id]: first.providerModelId } : current.modelByWorkflow,
+            extraTargets: others.map((item) => ({ workflowId: item.workflow.id, providerModelId: item.providerModelId })),
+          }));
+          setShowComparison(false);
+          textareaRef.current?.focus();
+        }} />
+    )}
+    {inspectorOpen && target && (
+      <GenerationInspector
+        target={target}
+        spec={specs[currentKey]}
+        models={models}
+        values={values}
+        onChange={(next) => { setError(null); setValues(next); }}
+        onClose={() => setInspectorOpen(false)}
+        comparing={extras.length > 0}
+        right={rightInset + 12}
+        bottom={barHeight + 28}
+      />
+    )}
     <div
       className="pointer-events-none absolute bottom-4 z-20 flex justify-center"
       style={{ left: leftInset, right: rightInset, paddingLeft: sidePadding, paddingRight: sidePadding }}
@@ -213,57 +315,40 @@ export function CanvasComposer({ apiBaseUrl, workflows, providerStatus, selected
         // Keep canvas shortcuts (delete, arrows, tool keys) from firing while typing here.
         onKeyDown={(event) => event.stopPropagation()}
       >
-        {(references.length > 0 || (candidates.length > 0 && limit === 0 && workflow)) && (
-          <div className="flex items-center gap-2 border-b border-zinc-200/70 py-1.5 pl-4 pr-2 text-[11px] text-zinc-500 dark:border-zinc-700/70 dark:text-zinc-400">
-            {references.length > 0 ? (
-              <>
-                <TbPhoto size={13} />
-                <span>
-                  Using {references.length === 1 ? "the selected image" : `${references.length} selected images`} as
-                  {references.length === 1 ? " a reference" : " references"}
-                  {candidates.length > references.length ? ` (this model takes ${limit})` : ""}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setUseReferences(false)}
-                  className="ml-auto rounded px-1.5 py-0.5 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                >
-                  Don’t use
-                </button>
-              </>
-            ) : (
-              <span>{workflow?.label} can’t take a reference image, so the selection is ignored.</span>
-            )}
+        {thread?.active && (
+          <div className="flex items-center gap-2 border-b border-zinc-200 px-3 py-1.5 text-xs text-zinc-600 dark:border-zinc-700 dark:text-zinc-300">
+            <TbMessageCircle size={14} />
+            <span className="min-w-0 flex-1 truncate font-medium">{thread.title}</span>
+            <label className="flex items-center gap-1">
+              <input type="checkbox" checked={thread.follow} onChange={(e) => thread.setFollow(e.target.checked)} />
+              Select latest result
+            </label>
+            <button type="button" disabled={busy && !thread.waiting} onClick={() => thread.enter(null)}
+              className="rounded px-1.5 hover:bg-zinc-100 dark:hover:bg-zinc-800">Leave thread</button>
           </div>
         )}
-        {candidates.length > 0 && limit > 0 && !useReferences && (
-          <div className="flex items-center gap-2 border-b border-zinc-200/70 py-1.5 pl-4 pr-2 text-[11px] text-zinc-500 dark:border-zinc-700/70 dark:text-zinc-400">
-            <span>Selection not used as a reference.</span>
-            <button
-              type="button"
-              onClick={() => setUseReferences(true)}
-              className="ml-auto rounded px-1.5 py-0.5 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-            >
-              Use it
+        {selected.length > 0 && (
+          <div className="flex items-center gap-2 border-b border-zinc-200/70 px-3 py-1 text-[11px] text-zinc-500 dark:border-zinc-700/70 dark:text-zinc-400">
+            {useReferences && <ReferenceStrip apiBaseUrl={apiBaseUrl} nodes={candidates} limit={limit} onOrder={setOrder} />}
+            <span className="shrink-0">
+              {!useReferences ? "Selection ignored" : candidates.length > limit
+                ? `Using ${references.length} of ${candidates.length}`
+                : references.length === 1 ? "Reference" : `${references.length} references`}
+            </span>
+            <button type="button" onClick={() => setUseReferences(!useReferences)}
+              className="ml-auto shrink-0 rounded px-1.5 py-0.5 hover:bg-zinc-100 dark:hover:bg-zinc-800">
+              {useReferences ? "Don’t use" : "Use selection"}
             </button>
           </div>
         )}
 
-        <textarea
-          ref={textareaRef}
-          data-canvas-prompt
-          value={prompt}
-          onChange={(event) => {
-            setPrompt(event.target.value);
-            setError(null);
-          }}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              void submit();
-            }
-          }}
-          rows={1}
+        <CanvasPromptField
+          draft={draft}
+          textareaRef={textareaRef}
+          savedPrompts={savedPrompts}
+          onAttachImages={onAttachImages}
+          onSubmit={() => void submit()}
+          busy={busy}
           placeholder={
             kind === "mesh"
               ? references.length > 0
@@ -275,8 +360,6 @@ export function CanvasComposer({ apiBaseUrl, workflows, providerStatus, selected
                 ? "Describe a sound, voice line or track…"
                 : `Describe ${kind === "video" ? "a video" : "an image"}…`
           }
-          aria-label="Prompt"
-          className="block w-full resize-none bg-transparent px-4 pb-1 pt-3 text-sm leading-6 text-zinc-900 outline-none placeholder:text-zinc-400 dark:text-zinc-100 dark:placeholder:text-zinc-500"
         />
 
         {summary.variables.length > 0 && (
@@ -332,7 +415,12 @@ export function CanvasComposer({ apiBaseUrl, workflows, providerStatus, selected
         <div className="flex items-end gap-1 px-2 pb-2 pt-1">
           {/* The 2px padding makes a line of 28px chips as tall as the 32px button, so it lines up with the last line. */}
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-0.5 gap-y-1 py-0.5">
-            {kinds.length > 1 && (
+            {workflow?.supportsPresets && !!presets?.length && (
+              <div className="min-w-0 max-w-full [&_button[aria-haspopup]]:max-w-full" title={extras.length ? "Preset for current model only" : undefined}>
+                <PresetPicker apiBaseUrl={apiBaseUrl} presets={presets} value={preset?.id ?? null} onChange={setPresetId} dropUp />
+              </div>
+            )}
+            {kinds.length > 1 && !thread?.active && (
               <>
                 <div className="flex shrink-0 items-center gap-0.5" role="tablist" aria-label="Output type">
                   {kinds.map((option) => {
@@ -416,6 +504,22 @@ export function CanvasComposer({ apiBaseUrl, workflows, providerStatus, selected
               />
             )}
 
+            {target && (
+              <button
+                type="button"
+                aria-label="Generation settings"
+                aria-expanded={inspectorOpen}
+                title="Generation settings"
+                onClick={() => setInspectorOpen((open) => !open)}
+                className={cn(chip, "flex items-center gap-1", inspectorOpen && "bg-zinc-100 dark:bg-zinc-800")}
+              >
+                <TbAdjustmentsHorizontal size={15} />
+                {overrides?.width && overrides.height
+                  ? <span>{overrides.width} × {overrides.height}</span>
+                  : hasOverrides && <span className="h-1.5 w-1.5 rounded-full bg-current" />}
+              </button>
+            )}
+
             {aspectOptions.length > 0 && (
               <ChipSelect
                 aria-label="Aspect ratio"
@@ -432,7 +536,7 @@ export function CanvasComposer({ apiBaseUrl, workflows, providerStatus, selected
               </ChipSelect>
             )}
 
-            <ChipSelect
+            {!thread?.active && <ChipSelect
               aria-label="How many"
               title="How many to generate"
               display={`×${settings.count}`}
@@ -444,9 +548,27 @@ export function CanvasComposer({ apiBaseUrl, workflows, providerStatus, selected
                   ×{value}
                 </option>
               ))}
-            </ChipSelect>
+            </ChipSelect>}
 
-            {target && provider && target.providerModelId && inComparison && (
+            {kind === "image" && target && !thread?.active && (
+              <button type="button" aria-label="Compare image models" title="Compare image models"
+                className={cn(chip, "flex items-center gap-1")} onClick={() => setShowComparison(true)}>
+                <TbColumns size={14} /><span className="hidden @xl:inline">Compare</span>
+              </button>
+            )}
+            {kind === "image" && thread && !thread.active && (
+              <button type="button" aria-label="Start a thread" disabled={thread.status !== "ready" || busy}
+                title={thread.status === "ready" ? "Start a thread and select each new result" : "Thread storage is unavailable"}
+                className={cn(chip, "flex items-center gap-1")}
+                onClick={() => {
+                  thread.enter("");
+                  update((current) => ({ ...current, count: 1, extraTargets: [] }));
+                  textareaRef.current?.focus();
+                }}>
+                <TbMessageCircle size={14} /><span className="hidden @xl:inline">Iterate</span>
+              </button>
+            )}
+            {kind !== "image" && target && provider && target.providerModelId && inComparison && (
               <button
                 type="button"
                 onClick={() =>
@@ -468,6 +590,9 @@ export function CanvasComposer({ apiBaseUrl, workflows, providerStatus, selected
             )}
           </div>
 
+          {estimate && !problem && (
+            <span title="Estimate based on your saved prices" className="mb-2 shrink-0 text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">{estimate}</span>
+          )}
           <button
             type="button"
             onClick={() => void submit()}
@@ -504,5 +629,6 @@ export function CanvasComposer({ apiBaseUrl, workflows, providerStatus, selected
         )}
       </div>
     </div>
+    </>
   );
 }

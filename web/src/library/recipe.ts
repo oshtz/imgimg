@@ -70,7 +70,7 @@ export function buildRecipe(
   if (generation.seed) add("Seed", String(generation.seed));
   if (generation.imageInputUrl) add("Input image", generation.parentGenerationId ? "From another item" : "Yes");
   for (const [name, value] of Object.entries(params)) {
-    if (INTERNAL_PARAM.test(name) || name === "aspect_ratio") continue;
+    if (INTERNAL_PARAM.test(name) || name === "aspect_ratio" || name === "compare_group_id") continue;
     if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
       add(humanize(name), String(value));
     }

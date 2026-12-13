@@ -66,6 +66,22 @@ export type Generation = {
   toolId?: string | null;
 };
 
+/** Public summary only. Reference images and provider mappings stay in SQLite. */
+export type Pipeline = {
+  id: string;
+  name: string;
+  steps: {
+    prompt: string;
+    workflowId: string;
+    modelKey: string;
+    seed: number;
+    referenceCount: number;
+    aspectRatio?: string | null;
+    width?: number | null;
+    height?: number | null;
+  }[];
+};
+
 export type LibraryTagCount = { tag: string; count: number };
 
 export type LibraryCollection = {

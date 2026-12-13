@@ -1431,6 +1431,17 @@ describe("getWorkflows edge cases", () => {
     expect(result.workflows[0].providerAvailable).toBe(true);
   });
 
+  it("detects the ComfyUI reference slots and inspector controls from the saved graph", async () => {
+    mockTauri.listWorkflows.mockResolvedValueOnce([{
+      id: "pair", engine: "comfyui", meta: {},
+      template: { "1": { inputs: { a: "__IMAGE__", b: "__IMAGE_2__", seed: "__SEED__", noise: "__SEED__" } } },
+    }]);
+    const { workflows } = await client.getWorkflows("");
+    expect(workflows[0]).toMatchObject({
+      supportsImageInput: true, maxImageInputs: 2, templateTokens: ["__IMAGE__", "__IMAGE_2__", "__SEED__"],
+    });
+  });
+
   it("handles maxImageInputs from meta", async () => {
     mockTauri.listWorkflows.mockResolvedValueOnce([
       { id: "wf-multi", meta: { maxImageInputs: 4 }, template: {} },

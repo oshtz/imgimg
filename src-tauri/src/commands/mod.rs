@@ -10,6 +10,7 @@ pub mod health;
 pub mod library;
 pub mod mcp;
 pub mod models;
+pub mod pipelines;
 pub mod presets;
 pub mod prompts;
 pub mod saved_prompts;

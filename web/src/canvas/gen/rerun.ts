@@ -8,13 +8,14 @@ import { workflowOutputKind } from "./targets";
 export type ComposerSeed = {
   /** Changes whenever the seed should be applied again. */
   key: number;
+  edit?: boolean;
   prompt: string;
   workflowId?: string;
   providerModelId?: string | null;
   aspectRatio?: string;
 };
 
-/** The prompt bar seed that reproduces how a generation was made. */
+/** Load the prompt and model for editing. Exact replay is handled by Rust. */
 export function rerunSeed(
   generation: Pick<Generation, "prompt" | "workflowUsed" | "workflowParams">,
   key: number,

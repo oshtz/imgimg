@@ -7,8 +7,14 @@ Tauri 2 desktop app for AI image, video, and audio generation. Local ComfyUI wor
 The **canvas** is the home screen: an infinite board where images, video, audio and 3D models sit side by side.
 
 - **Prompt bar** — describe what you want at the bottom of the board. Selected images become references, so each edit lands next to its source and the board keeps the chain of how you got there.
+- **Prompt shortcuts** — type `!` to insert a saved prompt. Paste images or attach files for references. Choose a preset on supported workflows. *Enhance prompt* sends the draft to your configured provider and may incur charges. You can undo the rewrite before generating.
+- **Generation settings** — open the sliders in the prompt bar to set a seed, dimensions, a local LoRA or other inputs supported by the current workflow or model. Overrides apply to the current model across runs and reset when you switch models or boards.
+- **History** — select a result and open *History* to follow its source and branches. *Show connections* draws links on the board. *Rerun original* uses the saved inputs. Change the prompt or seed to create a branch, or choose *Edit this result* to use the output as a new reference.
+- **Reusable workflows** — open *History* on a successful single-image result and choose *Save as workflow*. Pick the first step and put placeholders such as `[SUBJECT]` in any prompts. In *Library → Workflows*, fill each value once for all steps. If the first step used a reference, you can replace it with one selected canvas image.
+- **Queue** — submitted jobs keep their place when you switch boards. After an interrupted run, select the failed cell and choose *Retry*. Restarting never automatically resubmits a paid request.
 - **Variable grids** — write `[COLOR]` (or any `[NAME]`) in a prompt, list values, and get a labelled grid in a frame.
-- **Compare** — run one prompt on several models side by side.
+- **Compare** — choose up to six image models in the prompt bar, apply the selection, then review the shared aspect ratio and press *Generate*. Each prompt and repetition gets its own row. *Library → Comparisons* restores recent results in a labelled frame without running them again.
+- **Iterate** — start a thread from the image prompt bar and generate one result per turn. For models that accept images, *Select latest result* makes the next turn use the new image as a reference. Resume an existing thread from *Library → Threads*.
 - **Tools** — on a selected image: relight, new angles, close-ups, reframe to social sizes, image to video, extend a video, upscale. Save a sequence of tools as a reusable chain. Tools use the edit and video models you choose in the Tools menu.
 - **Agent** — a chat that can see the images you select, edit them, run tools and lay out a whole brief as a board. It asks before generating unless you turn that off.
 - **3D models** — drop a `.glb`, `.gltf`, `.obj`, `.fbx` or `.stl` on a board (or use *Add a 3D model* in the command palette). Every model is seen through the board's fixed isometric camera. Double-click one to orbit it in place, pick a lens and move the light; *Render view* puts a picture of that view beside it as an ordinary image, ready to use as a reference. Files a model points to outside itself are never loaded. To make one, select an image and pick **3D** in the prompt bar: it runs an image-to-3D model on Replicate or FAL and puts the result on the board.
@@ -17,6 +23,12 @@ The **canvas** is the home screen: an infinite board where images, video, audio 
 - **Command palette** — `Cmd/Ctrl+K` jumps to any board, view, workflow or setting.
 
 The earlier Generate, Gallery, Compare, Iterate, Audio Desk and Prompts views are still in the sidebar, under *More views*.
+
+In the prompt bar, drag reference thumbnails or use the arrow keys to reorder them. The first reference anchors the branch. Comparisons use the same references across models, up to the lowest input limit. The prompt bar estimates the run total when every model has a saved price.
+
+Saved workflows keep a local copy of the recipes and reference inputs in SQLite (schema v6). They survive deletion of the source history. Delete a workflow separately to remove its saved inputs. Older recipes may lack inputs. Runs use the current workflow templates and models, and some providers ignore seeds, so output may vary.
+
+Each step runs once and supplies the first reference for the next edit. Other references keep their saved order. Cloud steps may incur charges. Switching boards, closing the app, stopping the workflow or losing a result prevents further steps from starting. Jobs already submitted stay in the normal queue and follow its restart rules.
 
 Cost tracking is exact only where the provider reports it (OpenRouter). For other providers you can enter a price per run in an item's details; those figures are shown as estimates.
 

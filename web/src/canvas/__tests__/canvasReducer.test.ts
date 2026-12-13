@@ -1207,6 +1207,25 @@ describe("undoableCanvasReducer", () => {
       createdAt: "2026-01-01T00:00:00Z",
     };
 
+    it("keeps a late generation ID through undo and redo without reviving deleted cells", () => {
+      const slot = makeNode({ id: "slot", loadingStatus: "queued" });
+      let state = undoableCanvasReducer(initialUndoableState, { type: "ADD_NODE", node: slot });
+      state = undoableCanvasReducer(state, { type: "REMOVE_NODE", id: slot.id });
+      state = undoableCanvasReducer(state, {
+        type: "UPDATE_NODE", id: slot.id, transient: true, updates: { generationId: "job", loadingStatus: "running" },
+      });
+      expect(state.present.nodes).toHaveLength(0);
+      state = undoableCanvasReducer(state, { type: "UNDO" });
+      expect(state.present.nodes[0]?.generationId).toBe("job");
+      state = undoableCanvasReducer(state, { type: "UNDO" });
+      state = undoableCanvasReducer(state, {
+        type: "UPDATE_NODE", id: slot.id, transient: true, updates: { generationId: "retry", loadingStatus: "queued" },
+      });
+      expect(state.present.nodes).toHaveLength(0);
+      state = undoableCanvasReducer(state, { type: "REDO" });
+      expect(state.present.nodes[0]?.generationId).toBe("retry");
+    });
+
     it("does not push to past for a transient UPDATE_NODE", () => {
       const node = makeNode({ id: "n1" });
       let state = undoableCanvasReducer(initialUndoableState, { type: "ADD_NODE", node });

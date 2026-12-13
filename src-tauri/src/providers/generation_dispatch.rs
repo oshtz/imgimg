@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use crate::db::models::Generation;
 use crate::error::{AppError, AppResult};
 use crate::providers::comfy_pool::ComfyPool;
-use crate::providers::comfy_proxy::{FullSetParams, RemoveBackgroundParams, SimpleImageParams};
+use crate::providers::comfy_proxy::{
+    ComfyProxy, FullSetParams, RemoveBackgroundParams, SimpleImageParams,
+};
 use crate::providers::fal_proxy::FalProxy;
 use crate::providers::kie_proxy::KieProxy;
 use crate::providers::openrouter_proxy::{ImageGenParams, OpenRouterProxy};
@@ -24,7 +26,7 @@ use crate::utils::ids::new_id;
 use crate::utils::time::now_iso;
 
 /// Input for creating a generation.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateGenerationInput {
     pub prompt: String,
@@ -50,6 +52,268 @@ pub struct CreateGenerationInput {
     /// Named tool that produced this generation (e.g. "relight").
     #[serde(default)]
     pub tool_id: Option<String>,
+}
+
+/// Stored privately in SQLite. A null slot points at the existing primary image
+/// so the same data URL isn't persisted twice. Order and repeated inputs matter.
+#[derive(Serialize, Deserialize)]
+struct RecipeInputs {
+    images: Option<Vec<Option<String>>>,
+    file_input_keys: Option<Vec<String>>,
+    prompt_field: Option<String>,
+    aspect_ratio: Option<String>,
+}
+
+fn private_param(key: &str) -> bool {
+    matches!(
+        key,
+        "_replicate_model"
+            | "_fal_model"
+            | "_openrouter_model"
+            | "_reference_count"
+            | "image_inputs"
+    )
+}
+
+// History metadata belongs to the originating run and is never a model input.
+fn provider_param(key: &str) -> bool {
+    !private_param(key) && !matches!(key, "aspect_ratio" | "compare_group_id")
+}
+
+impl CreateGenerationInput {
+    pub(crate) fn set_prompt(&mut self, prompt: String) {
+        // Dynamic models merge their parameters after template injection.
+        if let Some(value) = self
+            .workflow_params
+            .as_mut()
+            .and_then(|params| params.get_mut(self.prompt_field.as_deref().unwrap_or("prompt")))
+        {
+            *value = prompt.clone().into();
+        }
+        self.prompt = prompt;
+    }
+
+    fn references(&self) -> &[String] {
+        self.images
+            .as_deref()
+            .filter(|list| !list.is_empty())
+            .unwrap_or(self.image.as_slice())
+    }
+
+    fn resolve_settings(&mut self, engine: Engine, template: &serde_json::Value) -> AppResult<()> {
+        if matches!(engine, Engine::Replicate | Engine::Fal) {
+            if let Some(params) = &mut self.workflow_params {
+                self.seed = params["seed"].as_i64().or(self.seed);
+                if let (Some(w), Some(h)) = (params["width"].as_i64(), params["height"].as_i64()) {
+                    self.width = Some(w);
+                    self.height = Some(h);
+                    self.aspect_ratio = None;
+                    if let Some(fields) = params.as_object_mut() {
+                        fields.remove("image_size");
+                        fields.remove("aspect_ratio");
+                    }
+                }
+            }
+        }
+        (self.width, self.height) =
+            resolve_dimensions(self.width, self.height, self.aspect_ratio.as_deref());
+        if engine == Engine::ComfyUI {
+            let graph = template.get("prompt").unwrap_or(template).to_string();
+            if graph.contains("__WIDTH__") {
+                self.width.get_or_insert(1024);
+            }
+            if graph.contains("__HEIGHT__") {
+                self.height.get_or_insert(1024);
+            }
+            let slots = usize::from(graph.contains("__IMAGE__"))
+                + usize::from(graph.contains("__IMAGE_2__"));
+            if self.references().len() != slots {
+                return Err(AppError::BadRequest(format!(
+                    "This ComfyUI workflow needs {slots} reference image(s)."
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn inject_params(&self, seed: i64, batch_size: i64) -> InjectParams {
+        let wp = self.workflow_params.as_ref();
+        let number = |key: &str| wp.and_then(|p| p[key].as_i64());
+        let images = self.references();
+        InjectParams {
+            prompt: self.prompt.clone(),
+            seed,
+            width: self.width,
+            height: self.height,
+            batch_size: Some(batch_size),
+            aspect_ratio: self.aspect_ratio.clone(),
+            image: images.first().cloned(),
+            image2: images.get(1).cloned(),
+            lora_name: self.model_id.clone().filter(|s| !s.trim().is_empty()),
+            expand_left: number("expand_left"),
+            expand_right: number("expand_right"),
+            expand_top: number("expand_top"),
+            expand_bottom: number("expand_bottom"),
+            denoise: wp.and_then(|p| p["denoise"].as_f64()),
+            edge_blend: number("edge_blend"),
+            ..Default::default()
+        }
+    }
+
+    fn recipe_inputs(&self) -> AppResult<String> {
+        Ok(serde_json::to_string(&RecipeInputs {
+            images: self.images.as_ref().map(|images| {
+                images
+                    .iter()
+                    .map(|image| (Some(image) != self.image.as_ref()).then(|| image.clone()))
+                    .collect()
+            }),
+            file_input_keys: self.file_input_keys.clone(),
+            prompt_field: self.prompt_field.clone(),
+            aspect_ratio: self.aspect_ratio.clone(),
+        })?)
+    }
+
+    fn stored_params(&self) -> serde_json::Value {
+        let mut obj = self
+            .workflow_params
+            .as_ref()
+            .and_then(|v| v.as_object())
+            .cloned()
+            .unwrap_or_default();
+        obj.retain(|key, _| !private_param(key));
+        obj.insert("_reference_count".into(), self.references().len().into());
+        for (key, value) in [
+            ("aspect_ratio", &self.aspect_ratio),
+            ("_replicate_model", &self.replicate_model),
+            ("_fal_model", &self.fal_model),
+            ("_openrouter_model", &self.openrouter_model),
+        ] {
+            if let Some(value) = value {
+                obj.insert(key.into(), value.clone().into());
+            }
+        }
+        serde_json::Value::Object(obj)
+    }
+}
+
+/// Retry and Replay both use the resolved prompt and references, never the current preset.
+pub async fn restore_input(
+    db: &sqlx::SqlitePool,
+    storage: &LocalStorage,
+    generation: Generation,
+) -> AppResult<CreateGenerationInput> {
+    let mut params = generation.workflow_params.unwrap_or_default();
+    let string = |key: &str| params[key].as_str().map(str::to_owned);
+    let replicate_model = string("_replicate_model");
+    let fal_model = string("_fal_model");
+    let openrouter_model = string("_openrouter_model");
+    let expected = params["_reference_count"].as_u64();
+    let image = generation.image_input_url;
+    let missing = || {
+        AppError::NotFound(
+            "An original reference image is missing. Restore it before running again.".into(),
+        )
+    };
+    let saved = generation_store::recipe_inputs(db, &generation.id).await?;
+    let (images, file_input_keys, prompt_field, aspect_ratio) = match saved {
+        Some(json) => {
+            let saved: RecipeInputs = serde_json::from_str(&json)?;
+            let images = saved
+                .images
+                .map(|images| {
+                    images
+                        .into_iter()
+                        .map(|value| value.or_else(|| image.clone()).ok_or_else(missing))
+                        .collect::<AppResult<Vec<_>>>()
+                })
+                .transpose()?;
+            (
+                images,
+                saved.file_input_keys,
+                saved.prompt_field,
+                saved.aspect_ratio,
+            )
+        }
+        None => {
+            // Older records only stored a primary image or an image_inputs array.
+            let aspect = string("aspect_ratio");
+            let images = params
+                .get_mut("image_inputs")
+                .map(|v| serde_json::from_value::<Vec<String>>(v.take()))
+                .transpose()?;
+            (images, None, None, aspect)
+        }
+    };
+    if let Some(obj) = params.as_object_mut() {
+        obj.retain(|key, _| provider_param(key));
+    }
+    let input = CreateGenerationInput {
+        prompt: generation.prompt,
+        workflow_id: generation.workflow_used,
+        model_id: Some(generation.model_id),
+        seed: Some(generation.seed),
+        width: generation.width,
+        height: generation.height,
+        aspect_ratio,
+        batch_size: generation.batch_size,
+        image,
+        images,
+        workflow_params: params
+            .as_object()
+            .is_some_and(|p| !p.is_empty())
+            .then_some(params),
+        replicate_model,
+        fal_model,
+        openrouter_model,
+        file_input_keys,
+        prompt_field,
+        preset_id: None,
+        parent_generation_id: generation.library.parent_generation_id,
+        tool_id: generation.library.tool_id,
+    };
+    if expected.is_some_and(|n| n != input.references().len() as u64) {
+        return Err(missing());
+    }
+    for reference in input.image.iter().chain(input.images.iter().flatten()) {
+        if reference.trim().is_empty()
+            || (storage.is_storage_url(reference)
+                && !storage
+                    .resolve_url_to_path(reference)
+                    .is_some_and(|path| path.is_file()))
+        {
+            return Err(missing());
+        }
+    }
+    Ok(input)
+}
+
+pub async fn replay_input(
+    db: &sqlx::SqlitePool,
+    storage: &LocalStorage,
+    generation: Generation,
+    prompt: String,
+    seed: i64,
+) -> AppResult<CreateGenerationInput> {
+    if generation.status != "succeeded" || generation.workflow_used == "import" {
+        return Err(AppError::BadRequest(
+            "Only successful generations can be replayed.".into(),
+        ));
+    }
+
+    let parent = generation.id.clone();
+    let mut input = restore_input(db, storage, generation).await?;
+    input.set_prompt(prompt);
+    if let Some(value) = input
+        .workflow_params
+        .as_mut()
+        .and_then(|params| params.get_mut("seed"))
+    {
+        *value = seed.into();
+    }
+    input.seed = Some(seed);
+    input.parent_generation_id = Some(parent);
+    Ok(input)
 }
 
 /// Event payload for generation status updates.
@@ -99,22 +363,10 @@ pub async fn dispatch_generation(
     let job_id = new_id("job");
     let now = now_iso();
 
-    let seed = input.seed.unwrap_or_else(|| {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        (d.as_millis() % 2_147_483_647) as i64
-    });
-
-    let batch_size = input.batch_size.unwrap_or(1);
-
     // Load workflow template
     let template = workflow_manager::load_template(&ctx.db, &input.workflow_id).await?;
     let engine = workflow_manager::detect_engine(&template);
     let meta = workflow_manager::get_meta(&template);
-
-    // Resolve dimensions from aspect ratio if needed
-    let (width, height) =
-        resolve_dimensions(input.width, input.height, input.aspect_ratio.as_deref());
 
     // ── Apply preset (prefix, suffix, reference images) ──
     let mut input = input;
@@ -148,20 +400,35 @@ pub async fn dispatch_generation(
                     .get("maxImageInputs")
                     .and_then(|v| v.as_u64())
                     .unwrap_or(14) as usize;
-                let existing_images = input.images.take().unwrap_or_default();
+                let existing_images = input
+                    .images
+                    .take()
+                    .filter(|images| !images.is_empty())
+                    .unwrap_or_else(|| input.image.clone().into_iter().collect());
                 let existing_count = existing_images.len();
                 let mut all_images = existing_images;
                 // Only add as many preset images as the model can accept
                 let remaining_slots = max_images.saturating_sub(existing_count);
                 all_images.extend(preset.image_urls.iter().take(remaining_slots).cloned());
                 input.images = Some(all_images);
-                // If single image wasn't set, use first preset image
-                if input.image.is_none() && !preset.image_urls.is_empty() {
-                    input.image = Some(preset.image_urls[0].clone());
-                }
             }
         }
     }
+
+    if let Some(primary) = input.images.as_ref().and_then(|images| images.first()) {
+        if input.image.as_ref() != Some(primary) {
+            input.image = Some(primary.clone());
+        }
+    }
+    input.resolve_settings(engine, &template)?;
+    let (width, height) = (input.width, input.height);
+    let seed = input.seed.unwrap_or_else(|| {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        (d.as_millis() % 2_147_483_647) as i64
+    });
+
+    let batch_size = input.batch_size.unwrap_or(1);
 
     // Create generation record
     let generation = Generation {
@@ -181,36 +448,12 @@ pub async fn dispatch_generation(
         width,
         height,
         image_input_url: input.image.clone(),
-        workflow_params: {
-            // Merge internal state into workflow_params so regeneration can recover it
-            let mut wp = input
-                .workflow_params
-                .clone()
-                .unwrap_or_else(|| serde_json::json!({}));
-            if let Some(obj) = wp.as_object_mut() {
-                if let Some(ar) = &input.aspect_ratio {
-                    obj.insert("aspect_ratio".into(), serde_json::json!(ar));
-                }
-                if let Some(rm) = &input.replicate_model {
-                    obj.insert("_replicate_model".into(), serde_json::json!(rm));
-                }
-                if let Some(fm) = &input.fal_model {
-                    obj.insert("_fal_model".into(), serde_json::json!(fm));
-                }
-                if let Some(om) = &input.openrouter_model {
-                    obj.insert("_openrouter_model".into(), serde_json::json!(om));
-                }
-            }
-            if wp.as_object().map_or(true, |o| o.is_empty()) {
-                None
-            } else {
-                Some(wp)
-            }
-        },
+        workflow_params: Some(input.stored_params()),
         library: Default::default(),
     };
 
-    generation_store::create(&ctx.db, &generation).await?;
+    generation_store::create_with_inputs(&ctx.db, &generation, Some(&input.recipe_inputs()?))
+        .await?;
     library_store::set_lineage(
         &ctx.db,
         &gen_id,
@@ -226,68 +469,14 @@ pub async fn dispatch_generation(
         .filter(|parent| !parent.trim().is_empty() && parent != &gen_id);
     generation.library.tool_id = input.tool_id.clone().filter(|tool| !tool.trim().is_empty());
 
-    // Unpack workflow_params into InjectParams fields
-    let wp = input.workflow_params.as_ref();
-    let wp_expand_left = wp
-        .and_then(|w| w.get("expand_left"))
-        .and_then(|v| v.as_i64());
-    let wp_expand_right = wp
-        .and_then(|w| w.get("expand_right"))
-        .and_then(|v| v.as_i64());
-    let wp_expand_top = wp
-        .and_then(|w| w.get("expand_top"))
-        .and_then(|v| v.as_i64());
-    let wp_expand_bottom = wp
-        .and_then(|w| w.get("expand_bottom"))
-        .and_then(|v| v.as_i64());
-    let wp_denoise = wp.and_then(|w| w.get("denoise")).and_then(|v| v.as_f64());
-    let wp_edge_blend = wp
-        .and_then(|w| w.get("edge_blend"))
-        .and_then(|v| v.as_i64());
+    let inject_params = input.inject_params(seed, batch_size);
 
-    // For ComfyUI engine with image input, upload to ComfyUI first to get a filename
-    let comfy_image = if engine == Engine::ComfyUI {
-        if let Some(ref data_url) = input.image {
-            if data_url.starts_with("data:") || data_url.starts_with("http") {
-                match ctx.comfy_pool.acquire().await {
-                    Ok(mut acquired) => {
-                        let result = acquired.proxy.upload_image(data_url).await;
-                        acquired.release().await;
-                        Some(result?)
-                    }
-                    Err(e) => return Err(e),
-                }
-            } else {
-                Some(data_url.clone())
-            }
-        } else {
-            None
-        }
+    // A ComfyUI upload belongs to the queued job and its chosen server.
+    let injected = if engine == Engine::ComfyUI {
+        template
     } else {
-        input.image.clone()
+        workflow_manager::inject(&template, &inject_params)
     };
-
-    // Build inject params
-    let inject_params = InjectParams {
-        prompt: input.prompt.clone(),
-        seed,
-        width,
-        height,
-        batch_size: Some(batch_size),
-        aspect_ratio: input.aspect_ratio.clone(),
-        image: comfy_image,
-        lora_name: input.model_id.clone().filter(|s| !s.is_empty()),
-        expand_left: wp_expand_left,
-        expand_right: wp_expand_right,
-        expand_top: wp_expand_top,
-        expand_bottom: wp_expand_bottom,
-        denoise: wp_denoise,
-        edge_blend: wp_edge_blend,
-        ..Default::default()
-    };
-
-    // Inject tokens into template
-    let injected = workflow_manager::inject(&template, &inject_params);
 
     // Route to correct queue based on engine
     let gen_id_clone = gen_id.clone();
@@ -298,18 +487,6 @@ pub async fn dispatch_generation(
     let ctx_pool = ctx.comfy_pool.clone();
     let ctx_http = ctx.http_client.clone();
     let ctx_config = ctx.config.clone();
-    let prompt = input.prompt.clone();
-    let aspect_ratio = input.aspect_ratio.clone();
-    let model_id = input.model_id.clone().unwrap_or_default();
-    let replicate_model = input.replicate_model.clone();
-    let fal_model = input.fal_model.clone();
-    let openrouter_model = input.openrouter_model.clone();
-    let image_input = input.image.clone();
-    let images_input = input.images.clone();
-    let dynamic_file_input_keys = input.file_input_keys.clone();
-    let prompt_field = input.prompt_field.clone();
-    let workflow_params = input.workflow_params.clone();
-
     let output_mode = meta
         .get("outputMode")
         .and_then(|v| v.as_str())
@@ -337,11 +514,7 @@ pub async fn dispatch_generation(
                 run_comfy_job(
                     &ctx_pool,
                     &gen_id_clone,
-                    &prompt,
-                    seed,
-                    width.unwrap_or(1024),
-                    height.unwrap_or(1024),
-                    batch_size,
+                    inject_params,
                     &injected,
                     &output_mode,
                 )
@@ -354,18 +527,7 @@ pub async fn dispatch_generation(
                     ctx_storage.clone(),
                     ctx_db.clone(),
                 );
-                run_openrouter_job(
-                    &proxy,
-                    &gen_id_clone,
-                    &prompt,
-                    batch_size,
-                    aspect_ratio.as_deref(),
-                    &meta,
-                    image_input.as_deref(),
-                    images_input.as_deref(),
-                    openrouter_model.as_deref(),
-                )
-                .await
+                run_openrouter_job(&proxy, &gen_id_clone, &input, batch_size, &meta).await
             }
             Engine::Replicate => {
                 let proxy = ReplicateProxy::new(
@@ -374,31 +536,7 @@ pub async fn dispatch_generation(
                     ctx_storage.clone(),
                     ctx_db.clone(),
                 );
-                run_replicate_job(
-                    &proxy,
-                    &gen_id_clone,
-                    &injected,
-                    &meta,
-                    &model_id,
-                    replicate_model.as_deref(),
-                    {
-                        // Prefer images array; fall back to wrapping single image
-                        if let Some(imgs) = &images_input {
-                            if !imgs.is_empty() {
-                                Some(imgs.as_slice())
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        }
-                    },
-                    image_input.as_deref(),
-                    dynamic_file_input_keys.as_deref(),
-                    prompt_field.as_deref(),
-                    workflow_params.as_ref(),
-                )
-                .await
+                run_replicate_job(&proxy, &gen_id_clone, &injected, &meta, &input).await
             }
             Engine::Fal => {
                 let proxy = FalProxy::new(
@@ -407,18 +545,7 @@ pub async fn dispatch_generation(
                     ctx_storage.clone(),
                     ctx_db.clone(),
                 );
-                run_fal_job(
-                    &proxy,
-                    &gen_id_clone,
-                    &injected,
-                    &meta,
-                    fal_model.as_deref(),
-                    image_input.as_deref(),
-                    images_input.as_deref(),
-                    dynamic_file_input_keys.as_deref(),
-                    workflow_params.as_ref(),
-                )
-                .await
+                run_fal_job(&proxy, &gen_id_clone, &injected, &meta, &input).await
             }
             Engine::Kie => {
                 let proxy = KieProxy::new(
@@ -524,27 +651,49 @@ pub async fn dispatch_generation(
 
 // ── Engine-specific job runners ──
 
+async fn prepare_comfy_workflow(
+    proxy: &ComfyProxy,
+    template: &serde_json::Value,
+    params: &mut InjectParams,
+) -> AppResult<serde_json::Value> {
+    for image in [&mut params.image, &mut params.image2]
+        .into_iter()
+        .flatten()
+    {
+        if image.starts_with("data:") || image.starts_with("/storage/") {
+            *image = proxy.upload_image(image).await?;
+        } else if image.starts_with("http://") || image.starts_with("https://") {
+            return Err(AppError::BadRequest(
+                "Import the remote image before using it in ComfyUI.".into(),
+            ));
+        }
+    }
+    let workflow = workflow_manager::inject(template, params);
+    workflow_manager::validate_injected(
+        workflow.get("prompt").unwrap_or(&workflow),
+        &Engine::ComfyUI,
+    )?;
+    Ok(workflow)
+}
+
 async fn run_comfy_job(
     pool: &ComfyPool,
     generation_id: &str,
-    prompt: &str,
-    seed: i64,
-    width: i64,
-    height: i64,
-    batch_size: i64,
-    workflow: &serde_json::Value,
+    mut params: InjectParams,
+    template: &serde_json::Value,
     output_mode: &str,
 ) -> AppResult<Vec<crate::db::models::Asset>> {
     let mut acquired = pool.acquire().await?;
+    let workflow = prepare_comfy_workflow(acquired.proxy, template, &mut params).await?;
 
     let result = if output_mode == "full_set" {
         acquired
             .proxy
             .generate_full_set(FullSetParams {
                 generation_id: generation_id.to_string(),
-                prompt: prompt.to_string(),
-                seed,
-                workflow: workflow.clone(),
+                prompt: params.prompt,
+                seed: params.seed,
+                workflow,
                 on_preview: None,
                 on_asset: None,
                 expected_item_count: None,
@@ -555,12 +704,12 @@ async fn run_comfy_job(
             .proxy
             .generate_simple_image(SimpleImageParams {
                 generation_id: generation_id.to_string(),
-                prompt: prompt.to_string(),
-                seed,
-                width,
-                height,
-                batch_size,
-                workflow: workflow.clone(),
+                prompt: params.prompt,
+                seed: params.seed,
+                width: params.width.unwrap_or(1024),
+                height: params.height.unwrap_or(1024),
+                batch_size: params.batch_size.unwrap_or(1),
+                workflow,
                 on_preview: None,
                 item_index: None,
                 filename_prefix: None,
@@ -576,21 +725,14 @@ async fn run_comfy_job(
 async fn run_openrouter_job(
     proxy: &OpenRouterProxy,
     generation_id: &str,
-    prompt: &str,
+    input: &CreateGenerationInput,
     batch_size: i64,
-    aspect_ratio: Option<&str>,
     meta: &serde_json::Value,
-    image: Option<&str>,
-    images: Option<&[String]>,
-    explicit_openrouter_model: Option<&str>,
 ) -> AppResult<Vec<crate::db::models::Asset>> {
-    let model = explicit_openrouter_model
-        .map(|s| s.to_string())
-        .or_else(|| {
-            meta.get("model")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string())
-        });
+    let model = input
+        .openrouter_model
+        .clone()
+        .or_else(|| meta["model"].as_str().map(str::to_owned));
 
     let filenames: Vec<String> = (0..batch_size)
         .map(|i| format!("image_{}.png", i))
@@ -598,17 +740,17 @@ async fn run_openrouter_job(
 
     proxy
         .generate_images(ImageGenParams {
-            prompt: prompt.to_string(),
+            prompt: input.prompt.clone(),
             prompts: None,
             batch_size,
-            aspect_ratio: aspect_ratio.map(|s| s.to_string()),
+            aspect_ratio: input.aspect_ratio.clone(),
             width: None,
             height: None,
             seed: None,
             requested_filenames: filenames,
             generation_id: generation_id.to_string(),
-            image: image.map(|s| s.to_string()),
-            images: images.map(|v| v.to_vec()),
+            image: input.image.clone(),
+            images: input.images.clone(),
             system_prompt: None,
             start_item_index: if batch_size > 1 { Some(0) } else { None },
             model,
@@ -631,176 +773,129 @@ fn output_asset_type(meta: &serde_json::Value) -> &'static str {
     }
 }
 
+/// An OpenAPI file slot may be a mask or another media type, not a reference.
+fn image_key(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    ![
+        "mask",
+        "audio",
+        "sound",
+        "music",
+        "depth",
+        "normal_map",
+        "model_url",
+        "lora",
+    ]
+    .iter()
+    .any(|part| key.contains(part))
+        && (!key.contains("video") || key.contains("image") || key.contains("frame"))
+}
+
+/// Build the actual schema-mapped payload for both cloud adapters.
+fn cloud_input<'a>(
+    engine: Engine,
+    workflow: &serde_json::Value,
+    meta: &'a serde_json::Value,
+    request: &'a CreateGenerationInput,
+) -> AppResult<(serde_json::Value, Vec<&'a str>)> {
+    let mut obj = workflow
+        .get("prompt")
+        .and_then(|p| p.get("template"))
+        .or_else(|| workflow.get("input"))
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    // Replicate dynamic models only accept schema-declared parameters, including seed.
+    if engine == Engine::Replicate && request.replicate_model.is_some() {
+        obj.retain(|k, _| {
+            k == "prompt"
+                || k == "aspect_ratio"
+                || Some(k.as_str()) == request.prompt_field.as_deref()
+        });
+    }
+    if let Some(field) = &request.prompt_field {
+        if let Some(prompt) = obj.remove("prompt") {
+            obj.insert(field.clone(), prompt);
+        }
+    }
+    if let Some(params) = request.workflow_params.as_ref().and_then(|p| p.as_object()) {
+        for (key, value) in params {
+            if provider_param(key) {
+                obj.insert(key.clone(), value.clone());
+            }
+        }
+        if params.contains_key("width") || params.contains_key("height") {
+            obj.remove("aspect_ratio");
+            obj.remove("image_size");
+        } else if params.contains_key("image_size") {
+            obj.remove("aspect_ratio");
+        }
+    }
+    // Only translate template ratios. A schema-provided size is already a model value.
+    if engine == Engine::Fal
+        && request
+            .workflow_params
+            .as_ref()
+            .and_then(|p| p.get("image_size"))
+            .is_none()
+    {
+        if let Some(size) = obj.get_mut("image_size") {
+            if let Some(ratio) = size.as_str() {
+                *size = map_aspect_ratio_to_fal_size(ratio).into();
+            }
+        }
+    }
+
+    let refs = request.references();
+    let keys: Vec<&str> = if let Some(keys) = &request.file_input_keys {
+        keys.iter().map(String::as_str).collect()
+    } else if let Some(keys) = meta[engine.as_str()]["fileInputKeys"].as_array() {
+        keys.iter().filter_map(|k| k.as_str()).collect()
+    } else if engine == Engine::Fal {
+        vec!["image_url"]
+    } else {
+        vec!["image"]
+    };
+
+    let mut scalar = refs.iter();
+    let mut has_array = false;
+    if !refs.is_empty() {
+        for key in keys.iter().copied().filter(|key| image_key(key)) {
+            if let Some(name) = key.strip_suffix("[]") {
+                obj.insert(name.to_owned(), serde_json::json!(refs));
+                has_array = true;
+            } else if let Some(image) = scalar.next() {
+                obj.insert(key.to_owned(), image.clone().into());
+            }
+        }
+        if !has_array && scalar.next().is_some() {
+            return Err(AppError::BadRequest(
+                "The model does not have enough reference image inputs.".into(),
+            ));
+        }
+    }
+    let file_keys = keys
+        .into_iter()
+        .map(|key| key.strip_suffix("[]").unwrap_or(key))
+        .collect();
+    Ok((serde_json::Value::Object(obj), file_keys))
+}
+
 async fn run_replicate_job(
     proxy: &ReplicateProxy,
     generation_id: &str,
     workflow: &serde_json::Value,
     meta: &serde_json::Value,
-    model_id: &str,
-    explicit_replicate_model: Option<&str>,
-    image_inputs: Option<&[String]>,
-    single_image_input: Option<&str>,
-    dynamic_file_input_keys: Option<&[String]>,
-    prompt_field: Option<&str>,
-    workflow_params: Option<&serde_json::Value>,
+    request: &CreateGenerationInput,
 ) -> AppResult<Vec<crate::db::models::Asset>> {
-    let replicate_model = explicit_replicate_model
-        .or_else(|| {
-            meta.get("replicate")
-                .and_then(|r| r.get("model"))
-                .and_then(|m| m.as_str())
-        })
-        .or_else(|| meta.get("model").and_then(|m| m.as_str()))
-        .unwrap_or(model_id);
-
-    // Build the input object.
-    // For dynamic models (explicit_replicate_model is set), build a clean input
-    // from just prompt + aspect_ratio + schema-validated workflowParams, avoiding
-    // template fields the model might not support (e.g. seed).
-    // For static workflows, use the template as the base.
-    let mut input = if explicit_replicate_model.is_some() {
-        let pfield = prompt_field.unwrap_or("prompt");
-        let mut obj = serde_json::Map::new();
-        // Extract the prompt value from the injected template
-        let template = workflow
-            .get("prompt")
-            .and_then(|p| p.get("template"))
-            .or_else(|| workflow.get("input"));
-        if let Some(tmpl) = template {
-            if let Some(prompt_val) = tmpl.get("prompt").or_else(|| tmpl.get(pfield)) {
-                obj.insert(pfield.to_string(), prompt_val.clone());
-            }
-            // Carry over aspect_ratio from the template (injected from the UI picker)
-            if let Some(ar) = tmpl.get("aspect_ratio") {
-                obj.insert("aspect_ratio".to_string(), ar.clone());
-            }
-        }
-        // Merge schema-validated workflowParams (these come from the dynamic UI)
-        if let Some(wp) = workflow_params {
-            if let Some(wp_obj) = wp.as_object() {
-                for (k, v) in wp_obj {
-                    if k == "aspect_ratio" {
-                        continue;
-                    }
-                    obj.insert(k.clone(), v.clone());
-                }
-            }
-        }
-        serde_json::Value::Object(obj)
-    } else {
-        // Static workflow: use the full template as the base
-        let mut input = workflow
-            .get("prompt")
-            .and_then(|p| p.get("template"))
-            .or_else(|| workflow.get("input"))
-            .cloned()
-            .unwrap_or_else(|| serde_json::json!({}));
-
-        // For dynamic models whose prompt field is not "prompt" (e.g. "text"),
-        // rename the key so the model receives the prompt under its expected name.
-        if let Some(field) = prompt_field {
-            if field != "prompt" {
-                if let Some(obj) = input.as_object_mut() {
-                    if let Some(prompt_val) = obj.remove("prompt") {
-                        obj.insert(field.to_string(), prompt_val);
-                    }
-                }
-            }
-        }
-
-        // Merge dynamic workflow_params into the input.
-        if let Some(wp) = workflow_params {
-            if let (Some(input_obj), Some(wp_obj)) = (input.as_object_mut(), wp.as_object()) {
-                for (k, v) in wp_obj {
-                    if k == "aspect_ratio" {
-                        continue;
-                    }
-                    input_obj.insert(k.clone(), v.clone());
-                }
-            }
-        }
-        input
-    };
-
-    // Collect all image sources: prefer the images array, fall back to single image
-    let all_images: Vec<&str> = if let Some(imgs) = image_inputs {
-        imgs.iter().map(|s| s.as_str()).collect()
-    } else if let Some(img) = single_image_input {
-        vec![img]
-    } else {
-        vec![]
-    };
-
-    // If images were provided but the template didn't have an __IMAGE__ token,
-    // inject them into the input using the model's actual file input key name(s).
-    // For dynamic models the frontend passes fileInputKeys from the schema;
-    // for static workflows they come from meta.replicate.fileInputKeys.
-    // Falls back to "image"/"images" for backwards compatibility.
-    if !all_images.is_empty() {
-        if let Some(obj) = input.as_object_mut() {
-            let already_injected = obj
-                .get("image")
-                .and_then(|v| v.as_str())
-                .is_some_and(|s| s.starts_with("data:") || s.starts_with("http"));
-            if !already_injected {
-                let api_token = proxy.get_api_token().await?;
-                // Resolve all images to uploadable URLs
-                let mut resolved_urls: Vec<String> = Vec::with_capacity(all_images.len());
-                for img in &all_images {
-                    resolved_urls.push(proxy.resolve_input_file(img, &api_token).await?);
-                }
-                // Determine which key(s) to use for the image input.
-                // If the frontend sent an explicit (possibly empty) fileInputKeys array,
-                // honour it: an empty array means the schema was analysed and no file
-                // inputs were found, so we must NOT fall back to hardcoded defaults.
-                let image_keys: Vec<&str> = match dynamic_file_input_keys {
-                    Some(keys) => keys.iter().map(|s| s.as_str()).collect(),
-                    None => {
-                        // Static workflow — fall back to meta.replicate.fileInputKeys, then hardcoded defaults
-                        meta.get("replicate")
-                            .and_then(|r| r.get("fileInputKeys"))
-                            .and_then(|k| k.as_array())
-                            .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect::<Vec<&str>>())
-                            .unwrap_or_else(|| vec!["image", "images"])
-                    }
-                };
-                for key in &image_keys {
-                    // Keys suffixed with "[]" expect an array value — inject ALL resolved images
-                    if let Some(bare_key) = key.strip_suffix("[]") {
-                        let urls_json: Vec<serde_json::Value> = resolved_urls
-                            .iter()
-                            .map(|u| serde_json::Value::String(u.clone()))
-                            .collect();
-                        obj.insert(bare_key.to_string(), serde_json::Value::Array(urls_json));
-                    } else {
-                        // Plain key — inject just the first image (backwards compat)
-                        obj.insert(
-                            key.to_string(),
-                            serde_json::Value::String(resolved_urls[0].clone()),
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    let file_input_keys_owned: Vec<String> = match dynamic_file_input_keys {
-        Some(keys) => keys
-            .iter()
-            .map(|s| s.strip_suffix("[]").unwrap_or(s).to_string())
-            .collect(),
-        None => meta
-            .get("replicate")
-            .and_then(|r| r.get("fileInputKeys"))
-            .and_then(|k| k.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                    .collect()
-            })
-            .unwrap_or_default(),
-    };
-    let file_input_keys: Vec<&str> = file_input_keys_owned.iter().map(|s| s.as_str()).collect();
+    let replicate_model = request
+        .replicate_model
+        .as_deref()
+        .or_else(|| meta["replicate"]["model"].as_str())
+        .or_else(|| meta["model"].as_str())
+        .or(request.model_id.as_deref())
+        .unwrap_or_default();
+    let (input, file_input_keys) = cloud_input(Engine::Replicate, workflow, meta, request)?;
 
     let asset = proxy
         .generate_and_save(
@@ -822,124 +917,15 @@ async fn run_fal_job(
     generation_id: &str,
     workflow: &serde_json::Value,
     meta: &serde_json::Value,
-    explicit_fal_model: Option<&str>,
-    image_input: Option<&str>,
-    images_input: Option<&[String]>,
-    dynamic_file_input_keys: Option<&[String]>,
-    workflow_params: Option<&serde_json::Value>,
+    request: &CreateGenerationInput,
 ) -> AppResult<Vec<crate::db::models::Asset>> {
-    // Resolution chain: explicit fal_model → meta.fal.endpoint → error
-    let endpoint = explicit_fal_model
-        .or_else(|| {
-            meta.get("fal")
-                .and_then(|f| f.get("endpoint"))
-                .and_then(|e| e.as_str())
-        })
+    let endpoint = request
+        .fal_model
+        .as_deref()
+        .or_else(|| meta["fal"]["endpoint"].as_str())
         .ok_or_else(|| AppError::BadRequest("fal workflow missing endpoint/model".into()))?;
-
-    let output_path = meta
-        .get("fal")
-        .and_then(|f| f.get("outputPath"))
-        .and_then(|o| o.as_str());
-
-    let mut input = workflow
-        .get("prompt")
-        .and_then(|p| p.get("template"))
-        .or_else(|| workflow.get("input"))
-        .cloned()
-        .unwrap_or_else(|| serde_json::json!({}));
-
-    // Merge dynamic workflow_params into the input (for FAL dynamic model parameters).
-    if let Some(wp) = workflow_params {
-        if let (Some(input_obj), Some(wp_obj)) = (input.as_object_mut(), wp.as_object()) {
-            for (k, v) in wp_obj {
-                if k == "aspect_ratio" {
-                    continue;
-                }
-                input_obj.insert(k.clone(), v.clone());
-            }
-        }
-    }
-
-    // Inject image inputs if provided
-    let all_images: Vec<&str> = if let Some(imgs) = images_input {
-        imgs.iter().map(|s| s.as_str()).collect()
-    } else if let Some(img) = image_input {
-        vec![img]
-    } else {
-        vec![]
-    };
-
-    if !all_images.is_empty() {
-        if let Some(obj) = input.as_object_mut() {
-            let image_keys: Vec<&str> = dynamic_file_input_keys
-                .and_then(|keys| {
-                    if keys.is_empty() {
-                        None
-                    } else {
-                        Some(keys.iter().map(|s| s.as_str()).collect())
-                    }
-                })
-                .unwrap_or_else(|| {
-                    meta.get("fal")
-                        .and_then(|f| f.get("fileInputKeys"))
-                        .and_then(|k| k.as_array())
-                        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect::<Vec<&str>>())
-                        .unwrap_or_else(|| vec!["image_url"])
-                });
-            for key in &image_keys {
-                if let Some(bare_key) = key.strip_suffix("[]") {
-                    let urls_json: Vec<serde_json::Value> = all_images
-                        .iter()
-                        .map(|u| serde_json::Value::String(u.to_string()))
-                        .collect();
-                    obj.insert(bare_key.to_string(), serde_json::Value::Array(urls_json));
-                } else {
-                    obj.insert(
-                        key.to_string(),
-                        serde_json::Value::String(all_images[0].to_string()),
-                    );
-                }
-            }
-        }
-    }
-
-    // Convert aspect ratio values (e.g. "1:1") to fal.ai image_size enum values
-    if let Some(obj) = input.as_object_mut() {
-        if let Some(size_val) = obj
-            .get("image_size")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-        {
-            let mapped = map_aspect_ratio_to_fal_size(&size_val);
-            obj.insert("image_size".to_string(), serde_json::json!(mapped));
-        }
-    }
-
-    let file_input_keys_owned: Vec<String> = dynamic_file_input_keys
-        .and_then(|keys| {
-            if keys.is_empty() {
-                None
-            } else {
-                Some(
-                    keys.iter()
-                        .map(|s| s.strip_suffix("[]").unwrap_or(s).to_string())
-                        .collect(),
-                )
-            }
-        })
-        .unwrap_or_else(|| {
-            meta.get("fal")
-                .and_then(|f| f.get("fileInputKeys"))
-                .and_then(|k| k.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                        .collect()
-                })
-                .unwrap_or_default()
-        });
-    let file_input_keys: Vec<&str> = file_input_keys_owned.iter().map(|s| s.as_str()).collect();
+    let output_path = meta["fal"]["outputPath"].as_str();
+    let (input, file_input_keys) = cloud_input(Engine::Fal, workflow, meta, request)?;
 
     let asset = proxy
         .generate_and_save(
@@ -1072,48 +1058,36 @@ pub async fn dispatch_regenerate(
     let item_idx = item_index.unwrap_or(0);
     let at = asset_type.unwrap_or("square");
 
-    // Recover stored state from workflow_params
-    let wp_ref = gen.workflow_params.as_ref();
-    let stored_aspect_ratio = wp_ref
-        .and_then(|wp| wp.get("aspect_ratio"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-    let stored_replicate_model = wp_ref
-        .and_then(|wp| wp.get("_replicate_model"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-    let stored_fal_model = wp_ref
-        .and_then(|wp| wp.get("_fal_model"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-    let stored_openrouter_model = wp_ref
-        .and_then(|wp| wp.get("_openrouter_model"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-
-    let inject_params = InjectParams {
-        prompt: gen.prompt.clone(),
-        seed: effective_seed,
-        item_index: Some(item_idx),
-        width: gen.width,
-        height: gen.height,
-        lora_name: Some(gen.model_id.clone()),
-        image: gen.image_input_url.clone(),
-        aspect_ratio: stored_aspect_ratio.clone(),
-        batch_size: Some(1),
-        ..Default::default()
+    let same_workflow = regen_workflow_id == gen.workflow_used;
+    let mut input = restore_input(&ctx.db, &ctx.storage, gen).await?;
+    if same_workflow {
+        input.resolve_settings(engine, &regen_template)?;
+    }
+    if let Some(value) = input
+        .workflow_params
+        .as_mut()
+        .and_then(|params| params.get_mut("seed"))
+    {
+        *value = effective_seed.into();
+    }
+    let mut inject_params = input.inject_params(effective_seed, 1);
+    inject_params.item_index = Some(item_idx);
+    let injected = if engine == Engine::ComfyUI {
+        regen_template
+    } else {
+        workflow_manager::inject(&regen_template, &inject_params)
     };
-
-    let injected = workflow_manager::inject(&regen_template, &inject_params);
 
     let assets = match engine {
         Engine::ComfyUI => {
             let mut acquired = ctx.comfy_pool.acquire().await?;
+            let injected =
+                prepare_comfy_workflow(acquired.proxy, &injected, &mut inject_params).await?;
             let asset = acquired
                 .proxy
                 .regenerate_item(
                     generation_id,
-                    &gen.prompt,
+                    &input.prompt,
                     effective_seed,
                     item_idx,
                     &injected,
@@ -1130,21 +1104,7 @@ pub async fn dispatch_regenerate(
                 ctx.storage.clone(),
                 ctx.db.clone(),
             );
-            let replicate_model = stored_replicate_model.as_deref().filter(|s| !s.is_empty());
-            run_replicate_job(
-                &proxy,
-                generation_id,
-                &injected,
-                &regen_meta,
-                &gen.model_id,
-                replicate_model,
-                None,
-                gen.image_input_url.as_deref(),
-                None, // No dynamic_file_input_keys stored; fallback logic handles it
-                None, // prompt_field
-                gen.workflow_params.as_ref(),
-            )
-            .await?
+            run_replicate_job(&proxy, generation_id, &injected, &regen_meta, &input).await?
         }
         Engine::Fal => {
             let proxy = FalProxy::new(
@@ -1153,18 +1113,7 @@ pub async fn dispatch_regenerate(
                 ctx.storage.clone(),
                 ctx.db.clone(),
             );
-            run_fal_job(
-                &proxy,
-                generation_id,
-                &injected,
-                &regen_meta,
-                stored_fal_model.as_deref(),
-                gen.image_input_url.as_deref(),
-                None,
-                None,
-                gen.workflow_params.as_ref(),
-            )
-            .await?
+            run_fal_job(&proxy, generation_id, &injected, &regen_meta, &input).await?
         }
         Engine::OpenRouter => {
             let proxy = OpenRouterProxy::new(
@@ -1173,18 +1122,7 @@ pub async fn dispatch_regenerate(
                 ctx.storage.clone(),
                 ctx.db.clone(),
             );
-            run_openrouter_job(
-                &proxy,
-                generation_id,
-                &gen.prompt,
-                1,
-                stored_aspect_ratio.as_deref(),
-                &regen_meta,
-                gen.image_input_url.as_deref(),
-                None,
-                stored_openrouter_model.as_deref(),
-            )
-            .await?
+            run_openrouter_job(&proxy, generation_id, &input, 1, &regen_meta).await?
         }
         Engine::Kie => {
             let proxy = KieProxy::new(
@@ -1483,5 +1421,320 @@ mod fal_size_tests {
     fn invalid_input_falls_back_to_square() {
         assert_eq!(map_aspect_ratio_to_fal_size("garbage"), "square_hd");
         assert_eq!(map_aspect_ratio_to_fal_size("1:0"), "square_hd");
+    }
+}
+
+#[cfg(test)]
+mod recipe_tests {
+    use super::*;
+    use serde_json::json;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    async fn fixture() -> (sqlx::SqlitePool, LocalStorage, Generation) {
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::migrations::run_migrations(&db, None)
+            .await
+            .unwrap();
+        let storage = LocalStorage::new(std::env::temp_dir().join(new_id("recipe")));
+        let generation = serde_json::from_value(json!({
+            "id":"gen_original", "userId":"local-user", "modelId":"lora",
+            "status":"succeeded", "workflowUsed":"replicate-image", "assets":[],
+            "prompt":"prefix fox suffix", "seed":42, "batchSize":2, "width":1280, "height":720,
+            "createdAt":"2026-01-01", "updatedAt":"2026-01-01", "imageInputUrl":"data:primary"
+        }))
+        .unwrap();
+        (db, storage, generation)
+    }
+
+    #[tokio::test]
+    async fn replay_restores_private_inputs_and_changes_only_prompt_seed_and_parent() {
+        let (db, storage, mut generation) = fixture().await;
+        let original: CreateGenerationInput = serde_json::from_value(json!({
+            "prompt":generation.prompt, "workflowId":generation.workflow_used,
+            "image":generation.image_input_url, "images":["data:primary","data:preset","data:primary"],
+            "fileInputKeys":["references[]"], "promptField":"text", "presetId":"preset",
+            "aspectRatio":"16:9", "replicateModel":"owner/model",
+            "workflowParams":{"quality":8,"denoise":0.45,"use_filter":false}
+        })).unwrap();
+        let saved = original.recipe_inputs().unwrap();
+        assert!(!saved.contains("data:primary"));
+        generation.workflow_params = Some(original.stored_params());
+        generation_store::create_with_inputs(&db, &generation, Some(&saved))
+            .await
+            .unwrap();
+        library_store::set_lineage(&db, &generation.id, Some("older"), Some("relight"))
+            .await
+            .unwrap();
+
+        let row = generation_store::get(&db, &generation.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.workflow_params.as_ref().unwrap()["_reference_count"], 3);
+        assert!(!serde_json::to_string(&row).unwrap().contains("data:preset"));
+        let retry = restore_input(&db, &storage, row.clone()).await.unwrap();
+        assert_eq!(retry.prompt, generation.prompt);
+        assert_eq!(retry.seed, Some(42));
+        assert_eq!(retry.parent_generation_id.as_deref(), Some("older"));
+        assert_eq!(retry.images, original.images);
+
+        let replay = replay_input(&db, &storage, row, "wolf".into(), 0)
+            .await
+            .unwrap();
+        assert_eq!(replay.prompt, "wolf");
+        assert_eq!(replay.seed, Some(0));
+        assert_eq!(replay.parent_generation_id, Some(generation.id));
+        assert_eq!(replay.tool_id.as_deref(), Some("relight"));
+        assert_eq!(replay.image, original.image);
+        assert_eq!(replay.images, original.images);
+        assert_eq!(replay.prompt_field, original.prompt_field);
+        assert_eq!(replay.file_input_keys, original.file_input_keys);
+        assert_eq!(replay.aspect_ratio, original.aspect_ratio);
+        assert_eq!(replay.replicate_model, original.replicate_model);
+        assert_eq!(replay.workflow_params, original.workflow_params);
+        assert_eq!(replay.model_id.as_deref(), Some("lora"));
+        assert_eq!(
+            (replay.width, replay.height, replay.batch_size),
+            (Some(1280), Some(720), Some(2))
+        );
+        let injected = json!({"input":{"prompt":replay.prompt, "seed":42, "aspect_ratio":replay.aspect_ratio}});
+        let (payload, _) = cloud_input(
+            Engine::Replicate,
+            &injected,
+            &serde_json::Value::Null,
+            &replay,
+        )
+        .unwrap();
+        assert_eq!(
+            payload,
+            json!({
+                "text":"wolf", "references":["data:primary","data:preset","data:primary"],
+                "aspect_ratio":"16:9", "denoise":0.45, "quality":8, "use_filter":false
+            })
+        );
+        assert!(replay.preset_id.is_none());
+    }
+
+    #[tokio::test]
+    async fn legacy_inputs_keep_order_and_private_keys_stay_out_of_provider_params() {
+        let (db, storage, mut generation) = fixture().await;
+        generation.workflow_params = Some(json!({
+            "image_inputs":["data:a","data:b"], "_fal_model":"fal/model",
+            "aspect_ratio":"4:3","seed":42,"other":true,"compare_group_id":"old-group"
+        }));
+        generation_store::create(&db, &generation).await.unwrap();
+        let replay = replay_input(&db, &storage, generation.clone(), "wolf".into(), 7)
+            .await
+            .unwrap();
+        assert_eq!(replay.images.unwrap(), ["data:a", "data:b"]);
+        assert_eq!(replay.fal_model.as_deref(), Some("fal/model"));
+        assert_eq!(replay.aspect_ratio.as_deref(), Some("4:3"));
+        assert_eq!(replay.workflow_params, Some(json!({"seed":7,"other":true})));
+
+        generation.workflow_params = None;
+        let single = restore_input(&db, &storage, generation).await.unwrap();
+        assert_eq!(single.image.as_deref(), Some("data:primary"));
+        assert!(single.images.is_none());
+    }
+
+    #[tokio::test]
+    async fn refuses_unfinished_imported_and_missing_references_before_dispatch() {
+        let (db, storage, mut generation) = fixture().await;
+        generation.image_input_url = Some("/storage/missing.png".into());
+        generation_store::create(&db, &generation).await.unwrap();
+        let result = replay_input(&db, &storage, generation.clone(), "wolf".into(), 7).await;
+        assert!(
+            matches!(result, Err(AppError::NotFound(message)) if message.contains("reference"))
+        );
+        generation.workflow_used = "import".into();
+        let result = replay_input(&db, &storage, generation.clone(), "wolf".into(), 7).await;
+        assert!(matches!(result, Err(AppError::BadRequest(_))));
+        generation.workflow_used = "replicate-image".into();
+        generation.status = "running".into();
+        let result = replay_input(&db, &storage, generation, "wolf".into(), 7).await;
+        assert!(matches!(result, Err(AppError::BadRequest(_))));
+    }
+}
+
+#[cfg(test)]
+mod payload_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn request() -> CreateGenerationInput {
+        serde_json::from_value(json!({
+            "workflowId":"test", "prompt":"fox", "modelId":"style.safetensors",
+            "image":"data:image/png;base64,Zmlyc3Q=",
+            "images":["data:image/png;base64,Zmlyc3Q=","data:image/png;base64,c2Vjb25k"],
+            "width":1280, "height":768, "seed":0
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn dynamic_cloud_payloads_preserve_slot_order_and_explicit_dimensions() {
+        for engine in [Engine::Replicate, Engine::Fal] {
+            let mut input = request();
+            input.prompt_field = Some("text".into());
+            if engine == Engine::Replicate {
+                input.replicate_model = Some("owner/model".into());
+            } else {
+                input.fal_model = Some("fal/model".into());
+            }
+            input.file_input_keys = Some(
+                [
+                    "start_image",
+                    "mask",
+                    "audio_url",
+                    "video",
+                    "video_end_frame",
+                    "unused_image",
+                ]
+                .map(String::from)
+                .to_vec(),
+            );
+            input.aspect_ratio = Some("16:9".into());
+            input.workflow_params = Some(json!({
+                "width":896,"height":1152,"seed":0,"quality":8,"_reference_count":2,"_fal_model":"private",
+                "compare_group_id":"row-1"
+            }));
+            assert_eq!(input.stored_params()["compare_group_id"], "row-1");
+            let template = json!({"prompt":{"template":{
+                "prompt":"__PROMPT__","aspect_ratio":"__ASPECT_RATIO__","image_size":"__ASPECT_RATIO__","seed":"__SEED__"
+            }}});
+            input.resolve_settings(engine, &template).unwrap();
+            assert_eq!(
+                (input.width, input.height, input.aspect_ratio.as_deref()),
+                (Some(896), Some(1152), None)
+            );
+            let injected =
+                workflow_manager::inject(&template, &input.inject_params(input.seed.unwrap(), 1));
+            let (payload, _) =
+                cloud_input(engine, &injected, &serde_json::Value::Null, &input).unwrap();
+            assert_eq!(
+                payload,
+                json!({
+                    "text":"fox", "start_image":input.references()[0], "video_end_frame":input.references()[1],
+                    "width":896,"height":1152,"seed":0,"quality":8
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_model_size_overrides_template_ratio_without_remapping() {
+        let mut input = request();
+        input.image = None;
+        input.images = None;
+        input.workflow_params = Some(json!({"image_size":"wide"}));
+        let template = json!({"input":{"aspect_ratio":"__ASPECT_RATIO__", "image_size":"1:1"}});
+        for engine in [Engine::Fal, Engine::Replicate] {
+            let (payload, _) =
+                cloud_input(engine, &template, &serde_json::Value::Null, &input).unwrap();
+            assert_eq!(payload, json!({"image_size":"wide"}));
+        }
+    }
+
+    #[test]
+    fn cloud_array_fields_keep_every_reference_and_reject_silent_drops() {
+        let mut input = request();
+        for engine in [Engine::Replicate, Engine::Fal] {
+            input.file_input_keys = Some(vec!["image_urls[]".into(), "mask_urls[]".into()]);
+            let empty = json!({});
+            let (payload, keys) = cloud_input(engine, &empty, &empty, &input).unwrap();
+            assert_eq!(payload, json!({"image_urls":input.images}));
+            assert_eq!(keys[0], "image_urls");
+            for keys in [vec![], vec!["mask".into()], vec!["image".into()]] {
+                input.file_input_keys = Some(keys);
+                assert!(matches!(
+                    cloud_input(engine, &empty, &empty, &input),
+                    Err(AppError::BadRequest(_))
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn comfy_requires_the_right_number_of_inputs_and_resolves_numeric_defaults() {
+        let mut input = request();
+        let template = json!({"prompt":{"1":{"inputs":{
+            "width":"__WIDTH__", "height":"__HEIGHT__", "image":"__IMAGE__"
+        }}}});
+        assert!(input.resolve_settings(Engine::ComfyUI, &template).is_err());
+        input.images = Some(vec![]);
+        input.width = None;
+        input.height = None;
+        input.resolve_settings(Engine::ComfyUI, &template).unwrap();
+        let graph = workflow_manager::inject(&template, &input.inject_params(0, 1));
+        assert_eq!(
+            graph["prompt"]["1"]["inputs"],
+            json!({"image":input.image,"width":1024,"height":1024})
+        );
+        input.image = None;
+        assert!(input.resolve_settings(Engine::ComfyUI, &template).is_err());
+    }
+
+    #[tokio::test]
+    async fn comfy_uploads_and_submits_both_references_to_one_server() {
+        use http_body_util::{BodyExt, Full};
+        use hyper::{body::Bytes, server::conn::http1, service::service_fn, Response};
+        use hyper_util::rt::TokioIo;
+        use std::convert::Infallible;
+        use tokio::net::TcpListener;
+
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = ComfyProxy::new(
+            format!("http://{}", server.local_addr().unwrap()),
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+            Arc::new(LocalStorage::new(
+                std::env::temp_dir().join(new_id("payload")),
+            )),
+            crate::config::AppConfig::default(),
+        );
+        let worker = tokio::spawn(async move {
+            for index in 0..3 {
+                let (stream, _) = server.accept().await.unwrap();
+                http1::Builder::new().keep_alive(false).serve_connection(
+                    TokioIo::new(stream), service_fn(move |req:hyper::Request<hyper::body::Incoming>| async move {
+                        let (parts, body) = req.into_parts();
+                        let bytes = body.collect().await.unwrap().to_bytes();
+                        let response = if index < 2 {
+                            assert_eq!(parts.uri.path(),"/upload/image");
+                            let name = ["first","second"][index];
+                            assert!(String::from_utf8_lossy(&bytes).contains(name));
+                            json!({"name":format!("{name}.png"),"subfolder":"inputs"})
+                        } else {
+                            assert_eq!(parts.uri.path(),"/prompt");
+                            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                            assert_eq!(body["prompt"]["1"]["inputs"],json!({
+                                "first":"inputs/first.png","last":"inputs/second.png","text":"fox",
+                                "width":1280,"height":768,"seed":0,"lora_name":"style.safetensors"
+                            }));
+                            json!({"prompt_id":"accepted"})
+                        };
+                        Ok::<_, Infallible>(Response::new(Full::new(Bytes::from(response.to_string()))))
+                    })
+                ).await.unwrap();
+            }
+        });
+        let template = json!({"prompt":{"1":{"class_type":"Fixture","inputs":{
+            "first":"__IMAGE__", "last":"__IMAGE_2__", "text":"__PROMPT__",
+            "width":"__WIDTH__", "height":"__HEIGHT__", "seed":"__SEED__", "lora_name":"__LORA_NAME__"
+        }}}});
+        let mut input = request();
+        input.resolve_settings(Engine::ComfyUI, &template).unwrap();
+        let mut params = input.inject_params(input.seed.unwrap(), 1);
+        let workflow = prepare_comfy_workflow(&proxy, &template, &mut params)
+            .await
+            .unwrap();
+        assert_eq!(
+            proxy.submit_prompt(&workflow, "fixture").await.unwrap(),
+            "accepted"
+        );
+        worker.await.unwrap();
     }
 }

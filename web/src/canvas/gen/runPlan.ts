@@ -76,6 +76,8 @@ export function skeletonSize(
   const kind = workflowOutputKind(target.workflow);
   if (kind === "audio") return { ...DEFAULT_MEDIA_SIZE.audio };
   if (kind === "mesh") return { ...DEFAULT_MESH_FRAME };
+  const { width, height } = target.settings ?? {};
+  if (width && height) return dimensionsFromAspectRatio(`${width}:${height}`, maxEdge);
   if (kind === "video") return dimensionsFromAspectRatio(aspectRatio ?? "16:9", maxEdge);
   return dimensionsFromAspectRatio(aspectRatio, maxEdge);
 }

@@ -129,10 +129,11 @@ pub async fn migrate_legacy_secrets(pool: &SqlitePool, config: &mut AppConfig) -
 }
 
 async fn migrate_secret(account: &'static str, value: Option<String>) -> AppResult<()> {
+    let Some(value) = normalize_key(value) else {
+        return Ok(());
+    };
     if get_provider_api_key(account).await?.is_none() {
-        if let Some(value) = normalize_key(value) {
-            set_provider_api_key(account, Some(value)).await?;
-        }
+        set_provider_api_key(account, Some(value)).await?;
     }
     Ok(())
 }
@@ -282,7 +283,15 @@ fn normalize_key(value: Option<String>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{secret_hint, AdminSettings};
+    use super::{migrate_secret, secret_hint, AdminSettings};
+
+    #[tokio::test]
+    async fn empty_migration_skips_credential_lookup() {
+        // This account would fail validation before any access to the OS vault.
+        for value in [None, Some("   ".to_string())] {
+            migrate_secret("unregistered", value).await.unwrap();
+        }
+    }
 
     #[test]
     fn serialized_settings_never_contain_legacy_secrets() {

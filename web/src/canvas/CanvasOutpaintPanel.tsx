@@ -140,6 +140,7 @@ export function CanvasOutpaintPanel({ node, viewport, apiBaseUrl, modelId, onCom
       const result = await createOutpaintGeneration(apiBaseUrl, {
         modelId,
         prompt: outpaintPrompt,
+        parentGenerationId: node.generationId,
         imageDataUrl,
         outpaintWorkflowId,
         outpaintParams: {

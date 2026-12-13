@@ -11,8 +11,24 @@ use crate::utils::time::now_iso;
 
 const RECENT_GENERATION_LIMIT: i64 = 500;
 
-#[allow(dead_code)]
 pub async fn create(pool: &SqlitePool, gen: &Generation) -> AppResult<()> {
+    create_with_inputs(pool, gen, None).await
+}
+
+pub async fn recipe_inputs(pool: &SqlitePool, id: &str) -> AppResult<Option<String>> {
+    Ok(
+        sqlx::query_scalar("SELECT recipe_inputs FROM generations WHERE id = ?")
+            .bind(id)
+            .fetch_one(pool)
+            .await?,
+    )
+}
+
+pub async fn create_with_inputs(
+    pool: &SqlitePool,
+    gen: &Generation,
+    recipe_inputs: Option<&str>,
+) -> AppResult<()> {
     let mut tx = pool.begin().await?;
 
     let workflow_params_json = gen
@@ -24,8 +40,8 @@ pub async fn create(pool: &SqlitePool, gen: &Generation) -> AppResult<()> {
     sqlx::query(
         "INSERT INTO generations (id, user_id, model_id, prompt, seed, workflow_used,
          status, job_id, error, created_at, updated_at,
-         batch_size, width, height, image_input_url, workflow_params)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         batch_size, width, height, image_input_url, workflow_params, recipe_inputs)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&gen.id)
     .bind(&gen.user_id)
@@ -43,6 +59,7 @@ pub async fn create(pool: &SqlitePool, gen: &Generation) -> AppResult<()> {
     .bind(gen.height)
     .bind(&gen.image_input_url)
     .bind(&workflow_params_json)
+    .bind(recipe_inputs)
     .execute(&mut *tx)
     .await?;
 

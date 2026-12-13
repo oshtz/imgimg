@@ -44,6 +44,7 @@ import { cn } from "./utils/cn";
 import { assetUrl, mergeAssets, initStorageBasePath, resolveStorageUrl, onStorageBasePathReady } from "./utils/assets";
 import { clampBatchSize } from "./utils/clamp";
 import { buildLoraTagCandidates, findLoraTagMatches } from "./utils/loraTags";
+import { useIterateThreads } from "./iterate/useIterateThreads";
 import { usePersistedState, usePersistedString, usePersistedBoolean, usePersistedNumber } from "./hooks/usePersistedState";
 import { useSavedPrompts } from "./hooks/useSavedPrompts";
 import { useCanvasManager } from "./hooks/useCanvasManager";
@@ -52,8 +53,8 @@ import { extractError } from "./utils/extractError";
 import { WelcomeWizard } from "./components/onboarding/WelcomeWizard";
 import { CommandPalette } from "./components/CommandPalette";
 import { buildAppCommands, CANVAS_COMMAND_EVENT, isPaletteShortcut, PALETTE_OPEN_EVENT, parseCommandId, type CanvasCommandDetail, type PaletteCommand } from "./lib/commandPalette";
-import { buildStarterBoard, pickHomeCanvas, STARTER_BOARD_NAME } from "./canvas/starterBoard";
-import { createCanvas as createCanvasRecord, putCanvasLocalState } from "./canvas/canvasStorage";
+import { pickHomeCanvas, STARTER_BOARD_NAME } from "./canvas/starterBoard";
+import { createCanvas as createCanvasRecord } from "./canvas/canvasStorage";
 import { isOnboardingCompleted, isFirstGenCompleted, setFirstGenCompleted } from "./lib/onboarding";
 import {
   DEFAULT_UI_SCALE,
@@ -159,11 +160,11 @@ export default function App() {
     setActiveView("canvas");
   }, [canvases, activeCanvasId, setActiveCanvasId]);
 
-  // A new user's first board explains itself.
-  const createStarterBoard = useCallback(async () => {
+  const [starterDraft, setStarterDraft] = useState<{ canvasId: string; prompt: string } | null>(null);
+  const createStarterBoard = useCallback(async (prompt?: string) => {
     try {
       const canvas = await createCanvasRecord(STARTER_BOARD_NAME);
-      await putCanvasLocalState(canvas.id, buildStarterBoard());
+      if (prompt) setStarterDraft({ canvasId: canvas.id, prompt });
       await refreshCanvasList();
       homeOpenedRef.current = true;
       setActiveCanvasId(canvas.id);
@@ -261,6 +262,8 @@ export default function App() {
     () => workflowsRemote.filter((w) => isWorkflowVisibleInGrid(w, enabledProviders)),
     [workflowsRemote, enabledProviders],
   );
+
+  const threadStore = useIterateThreads();
 
   // Preset Studio state
   const [presets, setPresets] = useState<UserPreset[]>([]);
@@ -922,6 +925,7 @@ export default function App() {
   }, [apiBaseUrl]);
 
   function registerGeneration(params: {
+    generation?: Generation;
     generationId: string;
     jobId: string;
     workflowId: string;
@@ -932,7 +936,7 @@ export default function App() {
     width?: number;
     height?: number;
   }) {
-    const next: Generation = {
+    const next: Generation = params.generation ?? {
       id: params.generationId,
       jobId: params.jobId,
       modelId: params.modelId,
@@ -1698,6 +1702,7 @@ export default function App() {
                 /></Suspense>
               ) : activeView === "iterate" ? (
                 <Suspense fallback={<SurfaceFallback />}><IterateWorkspace
+                  threadStore={threadStore}
                   apiBaseUrl={apiBaseUrl}
                   workflows={workflowsRemote}
                   history={history}
@@ -1712,9 +1717,13 @@ export default function App() {
               ) : isCanvasMode ? (
                 <Suspense fallback={<SurfaceFallback />}><CanvasWorkspace
                   key={activeCanvasId!}
+                  threadStore={threadStore}
+                  presets={presets}
                   apiBaseUrl={apiBaseUrl}
                   canvasWorkflowId={workflowsRemote.find((w) => w.ui?.canvasMode)?.id ?? workflowsRemote[0]?.id ?? ""}
                   canvasId={activeCanvasId!}
+                  starterPrompt={!adminPanelOpen && starterDraft?.canvasId === activeCanvasId ? starterDraft?.prompt : undefined}
+                  onStarterPromptUsed={() => setStarterDraft(null)}
                   boardName={canvases.find((c) => c.id === activeCanvasId)?.name}
                   selectedModelId={selectedModelId}
                   models={models}
@@ -1775,7 +1784,7 @@ export default function App() {
                              {workflowError ? "Could not load workflows" : "No workflows available"}
                            </h2>
                            <p className="mb-4 max-w-md text-sm text-zinc-600 dark:text-zinc-400">
-                             {workflowError ?? "Workflows appear here when you connect a provider with an API key."}
+                             {workflowError ?? "Add a ComfyUI workflow or connect a cloud provider."}
                            </p>
                            <div className="flex justify-center gap-3">
                              <button
@@ -2062,10 +2071,14 @@ export default function App() {
 
       {showOnboarding && (
         <WelcomeWizard
-          onComplete={() => {
+          onComplete={(prompt, openWorkflows) => {
             setShowOnboarding(false);
             void refreshWorkflows();
-            if (canvases.length === 0) void createStarterBoard();
+            if (canvases.length === 0 || prompt) void createStarterBoard(prompt);
+            if (openWorkflows) {
+              setAdminPanelTab("workflows");
+              setAdminPanelOpen(true);
+            }
           }}
         />
       )}

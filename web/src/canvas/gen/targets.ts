@@ -1,4 +1,5 @@
 import type { WorkflowSummary } from "../../api";
+import type { RunSettings } from "./inspector";
 import type { MediaKind } from "../../utils/media";
 
 /**
@@ -9,6 +10,7 @@ export type GenerationTarget = {
   workflow: WorkflowSummary;
   /** Provider model id for dynamic-model workflows; null otherwise. */
   providerModelId: string | null;
+  settings?: RunSettings;
 };
 
 export type DynamicProvider = "replicate" | "fal" | "openrouter";
@@ -97,6 +99,10 @@ export function targetProblem(target: GenerationTarget | null, referenceCount: n
   const { workflow } = target;
   if (workflow.providerAvailable === false) return `${workflow.label} is not available. Check the provider in Settings.`;
   if (workflow.dynamicModel && !target.providerModelId?.trim()) return "Choose a model first.";
+  if (workflow.engine === "comfyui" && workflow.templateTokens) {
+    const slots = workflow.templateTokens.filter((token) => token === "__IMAGE__" || token === "__IMAGE_2__").length;
+    if (slots > referenceCount) return `${workflow.label} needs ${slots === 1 ? "one reference image" : "two reference images"}.`;
+  }
   if (workflow.requiresImageInput && referenceCount === 0) {
     if (workflow.outputMode === "single_mesh") return "Select an image on the canvas to turn into a 3D model.";
     return `${workflow.label} needs an image. Select one on the canvas first.`;
