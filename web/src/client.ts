@@ -18,7 +18,8 @@ function tauriRecordToSummary(rec: any): WorkflowSummary {
   const meta = rec.meta ?? {};
   const ui = meta.ui ?? {};
   const templateStr = JSON.stringify(rec.template ?? {});
-  const hasImageToken = templateStr.includes("__IMAGE__");
+  const templateTokens = [...new Set<string>(templateStr.match(/__[A-Z0-9_]+__/g) ?? [])];
+  const hasImageToken = templateTokens.includes("__IMAGE__");
   const engine: WorkflowSummary["engine"] =
     rec.engine === "openrouter" ? "openrouter"
     : rec.engine === "replicate" ? "replicate"
@@ -40,6 +41,7 @@ function tauriRecordToSummary(rec: any): WorkflowSummary {
       lastFrameImage: Boolean(ui.lastFrameImage) || undefined,
     },
     supportsImageInput,
+    templateTokens,
     requiresImageInput: Boolean(meta.requiresImageInput) || undefined,
     supportsVideoInput: Boolean(meta.supportsVideoInput) || undefined,
     maxVideoInputs: typeof meta.maxVideoInputs === "number" ? meta.maxVideoInputs : undefined,
@@ -50,7 +52,9 @@ function tauriRecordToSummary(rec: any): WorkflowSummary {
       : engine !== "openrouter" && engine !== "replicate" && engine !== "fal" && engine !== "kie",
     parameters: Array.isArray(meta.parameters) ? meta.parameters : undefined,
     supportedAspectRatios: Array.isArray(meta.supportedAspectRatios) ? meta.supportedAspectRatios : undefined,
-    maxImageInputs: typeof meta.maxImageInputs === "number" ? meta.maxImageInputs : undefined,
+    maxImageInputs: engine === "comfyui" && hasImageToken
+      ? templateTokens.includes("__IMAGE_2__") ? 2 : 1
+      : typeof meta.maxImageInputs === "number" ? meta.maxImageInputs : undefined,
     appendAspectRatioToPrompt: Boolean(meta.appendAspectRatioToPrompt) || undefined,
     engine,
     fullSetItemCount: typeof meta.fullSetItemCount === "number" ? meta.fullSetItemCount : undefined,
@@ -217,6 +221,7 @@ export async function createGeneration(
     toolId: body.toolId,
   });
   return {
+    generation: gen,
     generationId: gen.id,
     jobId: gen.jobId ?? "",
     queuePosition: null as number | null,
@@ -363,6 +368,7 @@ export async function createOutpaintGeneration(
     seed?: number;
     imageDataUrl: string;
     outpaintWorkflowId: string;
+    parentGenerationId?: string;
     outpaintParams: {
       expandLeft: number;
       expandRight: number;
@@ -378,6 +384,7 @@ export async function createOutpaintGeneration(
     prompt: body.prompt,
     seed: body.seed,
     workflowId: body.outpaintWorkflowId,
+    parentGenerationId: body.parentGenerationId,
     imageDataUrl: body.imageDataUrl,
     batchSize: 1,
     workflowParams: {

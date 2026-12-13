@@ -18,11 +18,11 @@ describe("selectionActions", () => {
 
   it("keeps the bar short for a generated image and moves the rest to the menu", () => {
     const actions = selectionActions([node({ generationId: "g1", prompt: "a fox" })], ALL);
-    expect(ids(barActions(actions))).toEqual(["tools", "variations", "crop", "inpaint", "delete"]);
+    expect(ids(barActions(actions))).toEqual(["tools", "history", "variations", "crop", "delete"]);
     expect(barActions(actions).filter((a) => a.section === "make")).toHaveLength(MAX_BAR_ACTIONS);
     expect(ids(overflowActions(actions))).toEqual([
-      "upscale", "outpaint", "remove-background",
-      "rerun", "copy-prompt",
+      "inpaint", "upscale", "outpaint", "remove-background",
+      "reuse-settings", "copy-prompt",
       "zoom", "duplicate", "front", "back", "lock",
       "download", "export-png", "export-html", "export-pdf",
     ]);
@@ -35,15 +35,21 @@ describe("selectionActions", () => {
     expect(ids(actions)).not.toContain("outpaint");
     expect(ids(actions)).not.toContain("remove-background");
     expect(ids(actions)).not.toContain("export-png");
-    expect(ids(barActions(actions))).toEqual(["tools", "variations", "crop", "delete"]);
+    expect(ids(barActions(actions))).toEqual(["tools", "history", "variations", "crop", "delete"]);
   });
 
   it("does not offer variations, rerun or background removal for an imported image", () => {
     const actions = selectionActions([node()], ALL);
     expect(ids(actions)).not.toContain("variations");
-    expect(ids(actions)).not.toContain("rerun");
+    expect(ids(actions)).not.toContain("reuse-settings");
     expect(ids(actions)).not.toContain("remove-background");
     expect(ids(actions)).toContain("crop");
+  });
+
+  it("retries only failed jobs with a saved generation", () => {
+    const failed = node({ loadingStatus: "failed", generationId: "g1" });
+    expect(ids(barActions(selectionActions([failed], ALL)))).toEqual(["retry", "delete"]);
+    expect(ids(selectionActions([{ ...failed, generationId: undefined }], ALL))).not.toContain("retry");
   });
 
   it("offers only arranging while an image is still generating", () => {

@@ -67,3 +67,19 @@ describe("useDurableWorkspaceState", () => {
     vi.useRealTimers();
   });
 });
+
+it("does not write a fallback after failing to load threads", async () => {
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.useFakeTimers();
+  try {
+    tauri.getWorkspaceState.mockRejectedValue(new Error("unavailable"));
+    const { result } = renderHook(() => useDurableWorkspaceState("iterate_threads", "legacy", []));
+    await act(async () => { await Promise.resolve(); });
+    expect(result.current[2]).toBe("error");
+    await act(async () => { vi.advanceTimersByTime(500); });
+    expect(tauri.saveWorkspaceState).not.toHaveBeenCalled();
+  } finally {
+    error.mockRestore();
+    vi.useRealTimers();
+  }
+});

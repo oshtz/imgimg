@@ -113,6 +113,7 @@ export type WorkflowSummary = {
   supportsAudioInput?: boolean;
   maxAudioInputs?: number;
   supportsLora?: boolean;
+  templateTokens?: string[];
   parameters?: WorkflowParameter[];
   supportedAspectRatios?: string[];
   maxImageInputs?: number;

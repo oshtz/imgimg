@@ -24,7 +24,6 @@ type Params = {
     width?: number;
     height?: number;
   }) => void;
-  exploreGenerationIds: React.MutableRefObject<Map<string, string>>;
   setExplorePopoverOpen: (v: boolean) => void;
 };
 
@@ -37,7 +36,6 @@ export function useExplore({
   history,
   dispatch,
   onRegisterGeneration,
-  exploreGenerationIds,
   setExplorePopoverOpen,
 }: Params) {
   const fireExploreSeeds = useCallback(
@@ -100,10 +98,9 @@ export function useExplore({
             height: size?.height ?? sourceGen.height ?? undefined,
             aspectRatio: ar,
             batchSize: 1,
+            parentGenerationId: sourceGen.id,
             workflowParams: filteredParams && Object.keys(filteredParams).length > 0 ? filteredParams : undefined,
           });
-
-          exploreGenerationIds.current.set(result.generationId, node.id);
 
           onRegisterGeneration({
             generationId: result.generationId,
@@ -119,6 +116,7 @@ export function useExplore({
           dispatch({
             type: "UPDATE_NODE",
             id: skelId,
+            transient: true,
             updates: { loadingStatus: "running", generationId: result.generationId },
           });
         } catch (err) {
@@ -137,7 +135,7 @@ export function useExplore({
         }
       }
     },
-    [apiBaseUrl, workflows, nodes, onRegisterGeneration, dispatch, exploreGenerationIds]
+    [apiBaseUrl, workflows, nodes, onRegisterGeneration, dispatch]
   );
 
   const fireExploreMutate = useCallback(
@@ -221,10 +219,9 @@ export function useExplore({
               height: size?.height ?? sourceGen.height ?? undefined,
               aspectRatio: ar,
               batchSize: 1,
+              parentGenerationId: sourceGen.id,
               workflowParams: filteredParams && Object.keys(filteredParams).length > 0 ? filteredParams : undefined,
             });
-
-            exploreGenerationIds.current.set(result.generationId, node.id);
 
             onRegisterGeneration({
               generationId: result.generationId,
@@ -240,6 +237,7 @@ export function useExplore({
             dispatch({
               type: "UPDATE_NODE",
               id: skelId,
+              transient: true,
               updates: { loadingStatus: "running", generationId: result.generationId },
             });
           } catch (err) {
@@ -262,7 +260,7 @@ export function useExplore({
         dispatch({ type: "REMOVE_NODES", ids: skeletonIds });
       }
     },
-    [apiBaseUrl, workflows, nodes, onRegisterGeneration, dispatch, exploreGenerationIds]
+    [apiBaseUrl, workflows, nodes, onRegisterGeneration, dispatch]
   );
 
   const handleExplore = useCallback(

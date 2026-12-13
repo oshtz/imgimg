@@ -762,6 +762,14 @@ export function undoableCanvasReducer(
   // generate/inpaint/outpaint collapses to a single undo step instead of 2–3.
   const isTransient = "transient" in action && action.transient === true;
 
+  // Job IDs arrive after the cell was created. Undoing a later edit must
+  // restore a cell linked to the same job, even if it was since deleted.
+  if (action.type === "UPDATE_NODE" && isTransient && action.updates.generationId && action.updates.loadingStatus) {
+    const bind = (snapshot: CanvasState) => snapshot.nodes.some((n) => n.id === action.id && n.loadingStatus)
+      ? canvasReducer(snapshot, action) : snapshot;
+    return { present: newPresent, past: state.past.map(bind), future: state.future.map(bind) };
+  }
+
   // Only push to undo stack for undoable, non-transient actions
   if (UNDOABLE_ACTIONS.has(action.type) && !isTransient) {
     const newPast = [...state.past, state.present].slice(-MAX_UNDO_HISTORY);

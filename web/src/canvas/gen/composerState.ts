@@ -161,6 +161,16 @@ export function aspectRatioOptions(workflow: WorkflowSummary | null | undefined)
   return supported && supported.length > 0 ? supported : COMMON_ASPECT_RATIOS;
 }
 
+/** Ignore models without a ratio control. Empty intersections must block a comparison. */
+export function sharedRatios(targets: GenerationTarget[]) {
+  const sized = targets.filter((t) => t.workflow.ui.aspectRatio);
+  const lists = sized.map((t) => t.workflow.supportedAspectRatios).filter((a): a is string[] => !!a?.length);
+  const options = lists.length
+    ? lists[0].filter((ratio) => lists.every((list) => list.includes(ratio)))
+    : aspectRatioOptions(sized[0]?.workflow);
+  return { options, conflict: sized.length > 0 && !options.length };
+}
+
 /** The aspect ratio to send: the saved one when offered, else the first option. */
 export function effectiveAspectRatio(settings: ComposerSettings, workflow: WorkflowSummary | null | undefined): string | undefined {
   const options = aspectRatioOptions(workflow);

@@ -1,15 +1,21 @@
-import { useCallback, useRef, useState, type MutableRefObject } from "react";
-import type { ApiBaseUrl } from "../../api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { ApiBaseUrl, WorkflowSummary } from "../../api";
+import { replayGeneration, retryGeneration, runPipelineStep } from "../../tauri-api";
+import type { Generation, Pipeline } from "../../types";
 import { createGeneration } from "../../client";
 import { extractError } from "../../utils/extractError";
 import { aspectRatioToSize, isAspectRatio } from "../../workflows";
 import type { CanvasNode, CanvasViewport } from "../types";
-import { loadModelInputSpec } from "./modelSpec";
+import { loadModelInputSpec, modelReferenceLimit } from "./modelSpec";
 import { nodeImageDataUrl } from "./referenceImages";
 import { planRun, type RunPlan, type RunRequest } from "./runPlan";
-import { providerModelFields, referenceLimit, targetProblem } from "./targets";
+import { providerModelFields, targetKey, targetLabel, targetProblem } from "./targets";
+
+// A retry can still be submitting when its board is closed and reopened.
+const retrying = new Set<string>();
 
 export type RegisterGeneration = (params: {
+  generation?: Generation;
   generationId: string;
   jobId: string;
   workflowId: string;
@@ -27,8 +33,6 @@ type Params = {
   viewport: CanvasViewport;
   dispatch: (action: any) => void;
   onRegisterGeneration: RegisterGeneration;
-  /** generationId → source node id ("" when there is none); read by auto-placement. */
-  exploreGenerationIds: MutableRefObject<Map<string, string>>;
 };
 
 export type RunOutcome =
@@ -52,8 +56,12 @@ export function useCanvasGenerate({
   viewport,
   dispatch,
   onRegisterGeneration,
-  exploreGenerationIds,
 }: Params) {
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const nodesRef = useRef(nodes);
   nodesRef.current = nodes;
   const viewportRef = useRef(viewport);
@@ -66,7 +74,7 @@ export function useCanvasGenerate({
       if (request.targets.length === 0) return { ok: false, error: "Choose what to generate with." };
       const referenceCount = request.referenceDataUrls?.length ?? references.length;
       for (const target of request.targets) {
-        const problem = targetProblem(target, referenceCount);
+        const problem = targetProblem(target, referenceCount + (target.settings?.presetImageCount ?? 0));
         if (problem) return { ok: false, error: problem };
       }
 
@@ -79,12 +87,23 @@ export function useCanvasGenerate({
             const fullNodes = references
               .map((ref) => nodesRef.current.find((node) => node.id === ref.id))
               .filter((node): node is CanvasNode => Boolean(node));
+            if (fullNodes.length !== references.length) throw new Error("A selected reference is missing.");
             referenceDataUrls = await Promise.all(fullNodes.map((node) => nodeImageDataUrl(apiBaseUrl, node)));
           } catch (err) {
             return { ok: false, error: extractError(err, "Could not read the selected image.") };
           }
         }
 
+        const specs = new Map(await Promise.all(request.targets.map(async (target) =>
+          [targetKey(target), await loadModelInputSpec(apiBaseUrl, target)] as const,
+        )));
+        for (const target of request.targets) {
+          const limit = modelReferenceLimit(target, specs.get(targetKey(target)));
+          if (referenceDataUrls.length + (target.settings?.presetImageCount ?? 0) > limit) {
+            return { ok: false, error: `${targetLabel(target)} accepts at most ${limit} reference images.` };
+          }
+        }
+        if (!mounted.current) return { ok: false, error: "The board was closed." };
         const plan = planRun(request, {
           nodes: nodesRef.current,
           viewport: viewportRef.current,
@@ -95,28 +114,45 @@ export function useCanvasGenerate({
         if (plan.frame) dispatch({ type: "ADD_NODE", node: plan.frame });
         for (const job of plan.jobs) dispatch({ type: "ADD_NODE", node: job.node });
 
-        const sourceNodeId = references[0]?.id ?? "";
         const parentGenerationId = references[0]?.generationId;
         const generationIds: string[] = [];
         let failed = 0;
 
         // Start jobs one after another: providers queue them anyway, and
         // serial starts keep rate limits and error messages predictable.
-        for (const job of plan.jobs) {
+        const columns = request.targets.length;
+        let compareGroupId: string | undefined;
+        for (const [index, job] of plan.jobs.entries()) {
+          // Each prompt and repetition is a separate row. The grid cap can
+          // leave a final row with just one model, which isn't a comparison.
+          if (columns > 1 && index % columns === 0) {
+            const row = plan.jobs.slice(index, index + columns);
+            compareGroupId = new Set(row.map(({ target }) => targetKey(target))).size > 1
+              ? crypto.randomUUID() : undefined;
+          }
           const { workflow } = job.target;
           try {
-            const spec = await loadModelInputSpec(apiBaseUrl, job.target);
-            const images = referenceDataUrls.slice(0, referenceLimit(workflow));
-            const usesAspect = Boolean(workflow.ui?.aspectRatio) && Boolean(job.aspectRatio);
-            const size =
-              usesAspect && isAspectRatio(job.aspectRatio) ? aspectRatioToSize(job.aspectRatio) : null;
+            const spec = specs.get(targetKey(job.target))!;
+            const images = referenceDataUrls;
+            const overrides = job.target.settings;
+            const customSize = overrides?.width || overrides?.height || overrides?.workflowParams?.image_size;
+            const aspectRatio = customSize
+              ? workflow.engine === "comfyui" && workflow.templateTokens?.includes("__ASPECT_RATIO__") && overrides?.width && overrides.height
+                ? `${overrides.width}:${overrides.height}` : undefined
+              : workflow.ui?.aspectRatio ? job.aspectRatio : undefined;
+            const size = !customSize && isAspectRatio(aspectRatio) ? aspectRatioToSize(aspectRatio) : overrides;
             const result = await createGeneration(apiBaseUrl, {
-              modelId: "",
+              modelId: overrides?.modelId ?? "",
+              seed: overrides?.seed,
+              presetId: overrides?.presetId,
+              workflowParams: compareGroupId
+                ? { ...overrides?.workflowParams, compare_group_id: compareGroupId }
+                : overrides?.workflowParams,
               prompt: job.prompt,
               workflowId: workflow.id,
               width: size?.width,
               height: size?.height,
-              aspectRatio: usesAspect ? job.aspectRatio : undefined,
+              aspectRatio,
               batchSize: workflow.ui?.batchSize ? 1 : undefined,
               imageDataUrl: images[0],
               imageDataUrls: images.length > 0 ? images : undefined,
@@ -127,12 +163,12 @@ export function useCanvasGenerate({
               toolId: request.toolId,
             });
 
-            exploreGenerationIds.current.set(result.generationId, sourceNodeId);
             onRegisterGeneration({
+              generation: result.generation,
               generationId: result.generationId,
               jobId: result.jobId,
               workflowId: workflow.id,
-              modelId: "",
+              modelId: result.generation.modelId,
               prompt: job.prompt,
               queuePosition: result.queuePosition,
               imageInputUrl: images[0] ?? null,
@@ -172,8 +208,73 @@ export function useCanvasGenerate({
         setActiveRuns((n) => Math.max(0, n - 1));
       }
     },
-    [apiBaseUrl, dispatch, exploreGenerationIds, onRegisterGeneration],
+    [apiBaseUrl, dispatch, onRegisterGeneration],
   );
 
-  return { run, busy: activeRuns > 0 };
+  const registerSavedRun = (nodeId: string, generation: Generation) => {
+    onRegisterGeneration({
+      generation,
+      generationId: generation.id,
+      jobId: generation.jobId ?? "",
+      workflowId: generation.workflowUsed,
+      modelId: generation.modelId,
+      prompt: generation.prompt,
+    });
+    dispatch({
+      type: "UPDATE_NODE", id: nodeId, transient: true,
+      updates: { generationId: generation.id, loadingStatus: "queued", loadingLabel: generation.prompt.slice(0, 60) },
+    });
+  };
+
+  const placeSavedRun = async (
+    workflow: WorkflowSummary, prompt: string, aspectRatio: string | undefined,
+    source: CanvasNode | undefined, submit: () => Promise<Generation>,
+  ) => {
+    const plan = planRun({
+      prompt, aspectRatio,
+      targets: [{ workflow, providerModelId: null }],
+      referenceNodes: source ? [source] : [],
+    }, { nodes: nodesRef.current, viewport: viewportRef.current, newId: () => crypto.randomUUID() });
+    const { node } = plan.jobs[0]!;
+    dispatch({ type: "ADD_NODE", node });
+    try {
+      const generation = await submit();
+      registerSavedRun(node.id, generation);
+      return { nodeId: node.id, generationId: generation.id };
+    } catch (error) {
+      dispatch({ type: "REMOVE_NODE", id: node.id });
+      throw error;
+    }
+  };
+
+  // The selected result anchors placement only. Rust restores the actual inputs.
+  const replay = async (original: Generation, workflow: WorkflowSummary, prompt: string, seed: number, anchor?: CanvasNode) => {
+    const source = anchor?.generationId === original.id ? anchor : nodes.find((node) => node.generationId === original.id && !node.hidden);
+    const aspect = original.workflowParams?.aspect_ratio;
+    await placeSavedRun(workflow, prompt, typeof aspect === "string" ? aspect : undefined, source,
+      () => replayGeneration(original.id, prompt, seed));
+  };
+
+  const pipelineStep = async (
+    pipeline: Pipeline, index: number, workflow: WorkflowSummary, source: CanvasNode | undefined, isCurrent: () => boolean,
+  ) => {
+    const step = pipeline.steps[index]!;
+    const image = index === 0 && source ? await nodeImageDataUrl(apiBaseUrl, source) : undefined;
+    if (!mounted.current || !isCurrent()) throw new Error("Workflow stopped.");
+    const ratio = step.width && step.height ? `${step.width}:${step.height}` : step.aspectRatio ?? undefined;
+    return placeSavedRun(workflow, step.prompt, ratio, source,
+      () => runPipelineStep(pipeline.id, index, step.prompt, image, source?.generationId));
+  };
+
+  const retry = async (node: CanvasNode) => {
+    if (!node.generationId || retrying.has(node.generationId)) return;
+    retrying.add(node.generationId);
+    try {
+      registerSavedRun(node.id, await retryGeneration(node.generationId));
+    } finally {
+      retrying.delete(node.generationId);
+    }
+  };
+
+  return { run, replay, retry, pipelineStep, busy: activeRuns > 0 };
 }

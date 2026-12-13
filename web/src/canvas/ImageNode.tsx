@@ -412,9 +412,8 @@ export const ImageNode = memo(function ImageNode({
           <Rect
             width={node.width}
             height={node.height}
-            fill="#fafafa"
+            fill={isDark ? "#27272a" : "#fafafa"}
             cornerRadius={4}
-            listening={false}
           />
           {/* X icon */}
           <Line
@@ -444,7 +443,9 @@ export const ImageNode = memo(function ImageNode({
             width={node.width}
             align="center"
             fontSize={Math.min(12, node.width * 0.04)}
-            fill="#a1a1aa"
+            fill={isDark ? "#fca5a5" : "#991b1b"}
+            height={Math.max(1, node.height - errCy - errIconSize / 2 - 8)}
+            ellipsis
             listening={false}
           />
         </>

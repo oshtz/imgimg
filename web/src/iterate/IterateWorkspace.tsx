@@ -22,7 +22,7 @@ import { createGeneration, type ApiBaseUrl, type DiscoveredModel, type WorkflowS
 import { ProviderModelPicker } from "../components/ReplicateModelPicker";
 import type { Asset, Generation } from "../types";
 import { usePersistedState, usePersistedString } from "../hooks/usePersistedState";
-import { useDurableWorkspaceState } from "../hooks/useDurableWorkspaceState";
+import type { ThreadStore } from "./useIterateThreads";
 import { cn } from "../utils/cn";
 import { extractError } from "../utils/extractError";
 import type { RegisterGenerationInput } from "../audioDesk/AudioDesk";
@@ -43,6 +43,7 @@ type ImageAttachment = {
 };
 
 type IterateWorkspaceProps = {
+  threadStore: ThreadStore;
   apiBaseUrl: ApiBaseUrl;
   workflows: WorkflowSummary[];
   history: Generation[];
@@ -343,8 +344,7 @@ function TurnView(props: {
 }
 
 export function IterateWorkspace(props: IterateWorkspaceProps) {
-  const [threads, setThreads] = useDurableWorkspaceState<IterateThread[]>("iterate_threads", "imgimg.iterate.threads.v1", []);
-  const [activeThreadId, setActiveThreadId] = usePersistedString("imgimg.iterate.activeThread.v1", "");
+  const { threads, setThreads, activeThreadId, setActiveThreadId } = props.threadStore;
   const [selectedWorkflowId, setSelectedWorkflowId] = usePersistedString("imgimg.iterate.workflow.v1", "");
   const [aspectRatio, setAspectRatio] = usePersistedString("imgimg.iterate.aspectRatio.v1", "1:1");
   const [prompt, setPrompt] = usePersistedString("imgimg.iterate.prompt.v1", "");
@@ -493,6 +493,10 @@ export function IterateWorkspace(props: IterateWorkspaceProps) {
     } finally {
       setSubmitting(false);
     }
+  }
+
+  if (props.threadStore.status !== "ready") {
+    return <p role="status">{props.threadStore.status === "error" ? "Thread storage is unavailable." : "Loading threads…"}</p>;
   }
 
   return (

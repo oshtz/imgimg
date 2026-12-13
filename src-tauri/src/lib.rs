@@ -25,7 +25,7 @@ use crate::stores::{admin_settings, generation_store, workflow_store};
 // Import all commands
 use crate::commands::{
     admin::*, app_info::*, asset_types::*, canvas::*, compare::*, enhancer_presets::*, gallery::*,
-    generations::*, health::*, library::*, mcp::*, models::*, presets::*, prompts::*,
+    generations::*, health::*, library::*, mcp::*, models::*, pipelines::*, presets::*, prompts::*,
     saved_prompts::*, storage::*, workflow_org::*, workflows::*, workspace_state::*,
 };
 
@@ -197,6 +197,7 @@ pub fn run() {
             delete_generation,
             cancel_generation,
             retry_generation,
+            replay_generation,
             get_asset_versions,
             set_active_asset_version,
             update_generation_status,
@@ -274,6 +275,11 @@ pub fn run() {
             // Prompts
             enhance_prompt,
             explore_variants,
+            // Reusable workflows
+            save_pipeline,
+            list_pipelines,
+            delete_pipeline,
+            run_pipeline_step,
             // Saved Prompts
             list_saved_prompts,
             upsert_saved_prompt,

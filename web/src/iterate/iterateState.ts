@@ -1,5 +1,7 @@
 import type { WorkflowSummary } from "../api";
 import type { Asset, Generation } from "../types";
+import { isMeshAsset } from "../canvas/mesh/meshFormats";
+import { mediaKindForAsset } from "../utils/media";
 
 export type IterateTurn = {
   id: string;
@@ -79,8 +81,8 @@ export function addIterateTurn(thread: IterateThread, input: AddIterateTurnInput
 }
 
 export function isImageAsset(asset: Asset) {
-  if (asset.type === "audio" || asset.type === "video" || asset.type === "preview") return false;
-  return true;
+  if (asset.isActive === false || ["placeholder", "preview", "rembg"].includes(asset.type)) return false;
+  return !isMeshAsset(asset) && mediaKindForAsset(asset) === "image";
 }
 
 export function pickImageAsset(generation: Generation) {

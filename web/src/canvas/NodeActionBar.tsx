@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from "react";
-import { TbArrowsDiagonal, TbArrowsMaximize, TbBrush, TbCamera, TbCopy, TbCrop, TbDots, TbFocusCentered, TbPhotoX, TbPlayerPlay, TbRotate360, TbSparkles, TbTrash, TbWand } from "react-icons/tb";
+import { TbArrowsDiagonal, TbArrowsMaximize, TbBrush, TbCamera, TbCopy, TbCrop, TbDots, TbFocusCentered, TbGitBranch, TbRefresh, TbPhotoX, TbPlayerPlay, TbRotate360, TbSparkles, TbTrash, TbWand } from "react-icons/tb";
 import type { CanvasNode, CanvasViewport } from "./types";
 import { AlignDistributeBar } from "./AlignDistributeBar";
 import { MenuList } from "./chrome/MenuList";
@@ -21,6 +21,8 @@ type Props = {
 };
 
 const ICONS: Partial<Record<SelectionActionId, ReactNode>> = {
+  history: <TbGitBranch size={15} />,
+  retry: <TbRefresh size={15} />,
   play: <TbPlayerPlay size={15} />,
   orbit: <TbRotate360 size={15} />,
   "render-view": <TbCamera size={15} />,
@@ -37,7 +39,7 @@ const ICONS: Partial<Record<SelectionActionId, ReactNode>> = {
 };
 
 /** Buttons that read better with their name beside the icon. */
-const LABELLED = new Set<SelectionActionId>(["tools", "play", "orbit", "render-view"]);
+const LABELLED = new Set<SelectionActionId>(["history", "retry", "tools", "play", "orbit", "render-view"]);
 
 const button = "flex items-center justify-center gap-1 rounded-md p-1.5 text-xs font-medium transition-colors";
 const idle = "text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-700";

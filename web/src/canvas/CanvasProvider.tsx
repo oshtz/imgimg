@@ -1,14 +1,27 @@
 import { createContext, useCallback, useContext, useReducer, useEffect, useRef, useState, useMemo, type ReactNode, type Dispatch } from "react";
 import { undoableCanvasReducer, initialUndoableState, type CanvasAction } from "./canvasReducer";
 import { getCanvasState, putCanvasState, type ApiBaseUrl } from "../client";
-import { getCanvasLocalState, getCanvasStateAsync, putCanvasLocalState } from "./canvasStorage";
-import { isTauri } from "../tauri-api";
+import { getCanvasStateAsync, putCanvasLocalState } from "./canvasStorage";
 import type { CanvasNode, CanvasState, ChatMessage } from "./types";
 import { prefetchCanvasImages } from "./ImageNode";
 import { validatePersistedCanvasState } from "./validateState";
 
 const LEGACY_STORAGE_KEY = "imgimg.canvas.v1";
 const SAVE_DEBOUNCE_MS = 500;
+
+// A board can reopen while its last save or a late generation acknowledgement
+// is writing. Keep those operations ordered per board, independent of React.
+const pending = new Map<string, Promise<unknown>>();
+const openBoards = new Map<string, Dispatch<CanvasAction>>();
+
+function inOrder<T>(id: string, operation: () => Promise<T>): Promise<T> {
+  const previous = pending.get(id);
+  const task = previous ? previous.then(operation, operation) : operation();
+  pending.set(id, task);
+  const done = () => { if (pending.get(id) === task) pending.delete(id); };
+  void task.then(done, done);
+  return task;
+}
 
 function viewportStorageKey(id: string) {
   return `imgimg.canvas.viewport.${id}`;
@@ -40,7 +53,7 @@ type CanvasProviderProps = {
 };
 
 export function CanvasProvider({ children, apiBaseUrl, canvasId, currentUser }: CanvasProviderProps) {
-  const [undoableState, dispatch] = useReducer(undoableCanvasReducer, initialUndoableState);
+  const [undoableState, reduce] = useReducer(undoableCanvasReducer, initialUndoableState);
   const state = undoableState.present;
   const canUndo = undoableState.past.length > 0;
   const canRedo = undoableState.future.length > 0;
@@ -57,6 +70,41 @@ export function CanvasProvider({ children, apiBaseUrl, canvasId, currentUser }: 
 
   const persistKey = canvasId;
 
+  // Jobs submitted in sequence can return their IDs after this workspace
+  // unmounts. Unbound placeholders were omitted from the save. Restore only
+  // those still present when the user left, never an undone or deleted cell.
+  const latestNodes = useRef(state.nodes);
+  latestNodes.current = state.nodes;
+  const detached = useRef(false);
+  const saveJob = useRef(false);
+  const dispatch = useCallback<Dispatch<CanvasAction>>((action) => {
+    const binding = action.type === "UPDATE_NODE" && action.updates.generationId && action.updates.loadingStatus;
+    if (!canvasId || !detached.current) {
+      if (binding || (action.type === "ADD_NODE" && action.node.generationId && action.node.loadingStatus)) saveJob.current = true;
+      return reduce(action);
+    }
+    if (action.type !== "UPDATE_NODE" || !binding) return;
+    const slot = latestNodes.current.find((node) => node.id === action.id);
+    if (!slot) return;
+    const change: CanvasAction = slot.generationId
+      ? action
+      : { type: "ADD_NODE", node: { ...slot, ...action.updates } };
+    void inOrder(canvasId, async () => {
+      const active = openBoards.get(canvasId);
+      if (active) return active(change);
+      const board = validatePersistedCanvasState(await getCanvasStateAsync(canvasId));
+      if (!board) return;
+      if (change.type === "ADD_NODE") {
+        board.nodes.push({ ...change.node, zIndex: board.nextZIndex++ });
+      } else {
+        const target = board.nodes.find((node) => node.id === change.id);
+        if (!target) return;
+        Object.assign(target, change.updates);
+      }
+      await putCanvasLocalState(canvasId, board);
+    }).catch((err) => console.error("Could not save pending generation", err));
+  }, [canvasId]);
+
   // Load state on mount / key change
   useEffect(() => {
     if (!persistKey) {
@@ -65,6 +113,7 @@ export function CanvasProvider({ children, apiBaseUrl, canvasId, currentUser }: 
     }
 
     let cancelled = false;
+    detached.current = false;
     setLoading(true);
     setSaveError(null);
 
@@ -74,7 +123,10 @@ export function CanvasProvider({ children, apiBaseUrl, canvasId, currentUser }: 
 
         if (canvasId) {
           // ── Multi-canvas: load from SQLite (Tauri) or localStorage ──
-          const raw = await getCanvasStateAsync(canvasId);
+          const raw = await inOrder(canvasId, () => getCanvasStateAsync(canvasId));
+          if (cancelled) return;
+          openBoards.set(canvasId, dispatch);
+          loadedIdRef.current = canvasId;
           const local = validatePersistedCanvasState(raw);
           dispatch({
             type: "LOAD_STATE",
@@ -181,7 +233,11 @@ export function CanvasProvider({ children, apiBaseUrl, canvasId, currentUser }: 
       }
     })();
 
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      detached.current = true;
+      openBoards.delete(persistKey);
+    };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [apiBaseUrl, persistKey]);
 
@@ -202,19 +258,33 @@ export function CanvasProvider({ children, apiBaseUrl, canvasId, currentUser }: 
 
   const retrySave = useCallback(() => setSaveRetry((value) => value + 1), []);
 
+  const flush = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    const save = () => flush.current?.();
+    window.addEventListener("pagehide", save);
+    return () => {
+      window.removeEventListener("pagehide", save);
+      save();
+    };
+  }, [persistKey]);
+
   // Debounced save
   useEffect(() => {
-    if (loading || !persistKey || loadedIdRef.current !== persistKey) return;
+    // An acknowledgement can arrive while previews are still preloading.
+    if ((loading && !saveJob.current) || !persistKey || loadedIdRef.current !== persistKey) return;
 
     const currentVersion = stateVersionRef.current;
     if (currentVersion <= lastLoadedRef.current) return;
 
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     setSaving(true);
-    saveTimerRef.current = setTimeout(() => {
+    flush.current = () => {
+      flush.current = null;
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
       const payload = {
-        // Filter out loading skeleton nodes — they are transient and should not be persisted
-        nodes: state.nodes.filter((n) => !n.loadingStatus),
+        // Jobs with IDs can be recovered from SQLite. Imports and unsubmitted
+        // cells have no authoritative record yet.
+        nodes: state.nodes.filter((n) => !n.loadingStatus || n.generationId),
         chatMessages: state.chatMessages,
         chatWorkflowId: state.chatWorkflowId,
         nextZIndex: state.nextZIndex,
@@ -227,7 +297,7 @@ export function CanvasProvider({ children, apiBaseUrl, canvasId, currentUser }: 
 
       const sequence = ++saveSequenceRef.current;
       const save = canvasId
-        ? putCanvasLocalState(canvasId, payload)
+        ? inOrder(canvasId, () => putCanvasLocalState(canvasId, payload))
         : putCanvasState(apiBaseUrl, payload);
 
       void save.then(() => {
@@ -243,7 +313,14 @@ export function CanvasProvider({ children, apiBaseUrl, canvasId, currentUser }: 
           setSaving(false);
         }
       });
-    }, SAVE_DEBOUNCE_MS);
+    };
+    // Commit a new job link immediately, before the next debounce or quit.
+    if (saveJob.current) {
+      saveJob.current = false;
+      flush.current();
+    } else {
+      saveTimerRef.current = setTimeout(flush.current, SAVE_DEBOUNCE_MS);
+    }
 
     return () => {
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);

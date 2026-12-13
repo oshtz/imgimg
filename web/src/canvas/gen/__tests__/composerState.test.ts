@@ -13,6 +13,7 @@ import {
   runnableWorkflows,
   runTargets,
   sanitizeComposerSettings,
+  sharedRatios,
   shortWorkflowLabel,
   summarizeRun,
   withComparisonTarget,
@@ -215,4 +216,11 @@ describe("shortWorkflowLabel", () => {
     expect(shortWorkflowLabel("Replicate Video", "image")).toBe("Replicate Video");
     expect(shortWorkflowLabel("  OpenRouter   Image ", "image")).toBe("OpenRouter");
   });
+});
+
+it("flags incompatible comparison aspect ratios", () => {
+  const targets = ["1:1", "4:3"].map((ratio) => ({
+    workflow: workflow(ratio, { supportedAspectRatios: [ratio] }), providerModelId: null,
+  }));
+  expect(sharedRatios(targets)).toEqual({ options: [], conflict: true });
 });

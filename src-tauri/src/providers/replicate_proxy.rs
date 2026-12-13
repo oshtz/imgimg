@@ -157,13 +157,17 @@ impl ReplicateProxy {
         let mut resolved_input = input.clone();
         if let Some(obj) = resolved_input.as_object_mut() {
             for key in file_input_keys {
-                if let Some(val) = obj
-                    .get(*key)
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
-                {
-                    let resolved = self.resolve_input_file(&val, &token).await?;
-                    obj.insert(key.to_string(), serde_json::Value::String(resolved));
+                let Some(value) = obj.get_mut(*key) else {
+                    continue;
+                };
+                let values = match value {
+                    serde_json::Value::Array(items) => items.as_mut_slice(),
+                    single => std::slice::from_mut(single),
+                };
+                for item in values {
+                    if let Some(source) = item.as_str() {
+                        *item = self.resolve_input_file(source, &token).await?.into();
+                    }
                 }
             }
         }

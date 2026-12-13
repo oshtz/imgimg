@@ -11,7 +11,7 @@ const DEPRECATED_BUNDLED_WORKFLOW_IDS: &[&str] = &[
     "replicate-grok-imagine-video",
     "replicate-qwen3-tts",
 ];
-pub const LATEST_SCHEMA_VERSION: i64 = 4;
+pub const LATEST_SCHEMA_VERSION: i64 = 6;
 
 /// Add a column to a table if it doesn't already exist. Returns `true` if the
 /// column was added, `false` if it was already present. Real ALTER errors
@@ -550,6 +550,31 @@ pub async fn run_migrations(pool: &SqlitePool, db_path: Option<&Path>) -> AppRes
             model_key TEXT PRIMARY KEY,
             usd_per_run REAL NOT NULL,
             updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        )",
+    )
+    .execute(pool)
+    .await?;
+
+    // v5: private replay inputs are only loaded on demand, never for gallery queries.
+    add_column_if_missing(pool, "generations", "recipe_inputs", "TEXT").await?;
+
+    // v6: listing pipelines never loads their private image inputs. Snapshots
+    // survive removal of the source generation and its assets.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS saved_pipelines (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            steps TEXT NOT NULL
+        )",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS pipeline_inputs (
+            pipeline_id TEXT NOT NULL REFERENCES saved_pipelines(id) ON DELETE CASCADE,
+            step INTEGER NOT NULL,
+            input TEXT NOT NULL,
+            PRIMARY KEY (pipeline_id, step)
         )",
     )
     .execute(pool)

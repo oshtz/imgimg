@@ -28,6 +28,8 @@ import { InlineTextEditor } from "./workspace/InlineTextEditor";
 import { MediaPlayerOverlay } from "./MediaPlayerOverlay";
 import { MeshOrbitOverlay } from "./MeshOrbitOverlay";
 import { resolvedAssetUrl } from "./ImageNode";
+import { getGeneration } from "../tauri-api";
+import { runnableWorkflows } from "./gen/composerState";
 import { importMedia } from "../client";
 import { extractError } from "../utils/extractError";
 import type { CanvasNode } from "./types";
@@ -35,10 +37,14 @@ import { MESH_ACCEPT, meshFormatOf } from "./mesh/meshFormats";
 import { renderMeshView as renderMeshPicture } from "./mesh/meshStills";
 import { lookOf, nextOrientation } from "./mesh/meshView";
 import { CanvasComposer } from "./gen/CanvasComposer";
+import { usePipelineRun } from "./gen/usePipelineRun";
+import { isReferenceCandidate } from "./gen/referenceImages";
 import { useCanvasGenerate } from "./gen/useCanvasGenerate";
 import { ToolMenu } from "./tools/ToolMenu";
 import { useCanvasTools } from "./tools/useCanvasTools";
 import { findTool, toolInputForNodeType } from "./tools/catalog";
+import { useCanvasThread } from "./gen/useCanvasThread";
+import { comparisonFrame } from "./workspace/comparisonFrame";
 import { useMediaImport } from "./workspace/useMediaImport";
 import { primaryAsset, takeDraggedLibraryItem, type LibraryDragPayload } from "./importMedia";
 import { LibraryDrawer } from "../library/LibraryDrawer";
@@ -60,8 +66,12 @@ function CanvasWorkspaceInner({
   apiBaseUrl,
   canvasWorkflowId,
   boardName = "Board",
+  starterPrompt,
+  onStarterPromptUsed,
   selectedModelId,
   models,
+  presets,
+  threadStore,
   history,
   workflows,
   assetUrl,
@@ -104,6 +114,15 @@ function CanvasWorkspaceInner({
   const LIBRARY_WIDTH = 340 + 12;
   // Prompt handed to the prompt bar from elsewhere (library "reuse prompt", command palette).
   const [composerSeed, setComposerSeed] = useState<ComposerSeed | null>(null);
+  const [openHistory, setOpenHistory] = useState<{ id: string; assetId?: string }>();
+  useEffect(() => {
+    if (!starterPrompt || loading) return;
+    setComposerSeed({ key: Date.now(), prompt: starterPrompt });
+    onStarterPromptUsed?.();
+  }, [starterPrompt, onStarterPromptUsed, loading]);
+  useEffect(() => {
+    if (!libraryOpen) setOpenHistory(undefined);
+  }, [libraryOpen]);
   const [presenting, setPresenting] = useState(false);
   const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
@@ -227,8 +246,6 @@ function CanvasWorkspaceInner({
     }
   }, [loading, needsInitialFit, dimensions, state.nodes.length, dispatch]);
 
-  // Map of explore generation IDs -> source canvas node ID (for auto-placement + lineage)
-  const exploreGenerationIds = useRef<Map<string, string>>(new Map());
   // Track pending inpaint/outpaint operations: maps generationId -> { nodeId, previousAssetCount }
   const pendingInpaintOps = useRef<Map<string, { nodeId: string; prevAssetCount: number }>>(new Map());
 
@@ -242,7 +259,6 @@ function CanvasWorkspaceInner({
     assetUrl,
     dispatch,
     currentUser,
-    exploreGenerationIds,
     pendingInpaintOps,
   });
 
@@ -259,7 +275,7 @@ function CanvasWorkspaceInner({
   });
 
   // ─── Importing files and library items ────────────────────────────────────
-  const { importFiles, placeLibraryItem } = useMediaImport({ apiBaseUrl, assetUrl, dispatch, currentUser });
+  const { importFiles, placeLibraryItem, attachImages } = useMediaImport({ apiBaseUrl, assetUrl, dispatch, currentUser });
   const handleDropLibraryItem = useCallback(
     (payload: LibraryDragPayload, center: { x: number; y: number }) => {
       const item = takeDraggedLibraryItem(payload);
@@ -309,7 +325,6 @@ function CanvasWorkspaceInner({
     history,
     dispatch,
     onRegisterGeneration,
-    exploreGenerationIds,
     setExplorePopoverOpen,
   });
 
@@ -320,13 +335,12 @@ function CanvasWorkspaceInner({
   });
 
   // ─── Generation engine (prompt bar, tools, chains, agent) ─────────────────
-  const { run: runGeneration, busy: generationBusy } = useCanvasGenerate({
+  const { run: runGeneration, busy: generationBusy, replay, retry, pipelineStep } = useCanvasGenerate({
     apiBaseUrl,
     nodes: state.nodes,
     viewport: state.viewport,
     dispatch,
     onRegisterGeneration,
-    exploreGenerationIds,
   });
   const tools = useCanvasTools({
     apiBaseUrl,
@@ -335,6 +349,13 @@ function CanvasWorkspaceInner({
     nodes: state.nodes,
     run: runGeneration,
   });
+  function selectImage(id: string) {
+    dispatch({ type: "SELECT_NODE", id });
+    dispatch({ type: "FIT_TO_SELECTION", ids: [id], containerWidth: dimensions.width, containerHeight: dimensions.height });
+  }
+  const thread = useCanvasThread(threadStore, state.nodes, selectImage, runGeneration);
+  const [attaching, setAttaching] = useState(false);
+  const pipeline = usePipelineRun(state.nodes, tools.runnable, pipelineStep);
   const upscaleTool = findTool("upscale");
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -349,6 +370,12 @@ function CanvasWorkspaceInner({
     () => state.nodes.filter((n) => state.selectedNodeIds.has(n.id)),
     [state.nodes, state.selectedNodeIds]
   );
+  // Imports finish asynchronously. Send references in selection order, even when a later file loaded first.
+  const composerSelection = useMemo(() => {
+    if (selectedNodes.length < 2) return selectedNodes;
+    const byId = new Map(selectedNodes.map((node) => [node.id, node]));
+    return Array.from(state.selectedNodeIds, (id) => byId.get(id)).filter((n): n is CanvasNode => !!n);
+  }, [selectedNodes, state.selectedNodeIds]);
   const singleSelectedNode = selectedNodes.length === 1 ? selectedNodes[0] : null;
 
   // ─── Export as a shareable page or PDF ────────────────────────────────────
@@ -579,12 +606,26 @@ function CanvasWorkspaceInner({
       case "align":
         setAlignOpen(true);
         break;
-      case "rerun": {
-        const generation = node?.generationId ? history.find((entry) => entry.id === node.generationId) : undefined;
-        if (generation) setComposerSeed(rerunSeed(generation, Date.now()));
-        else if (node?.prompt) setComposerSeed({ key: Date.now(), prompt: node.prompt });
+      case "history":
+        if (node?.generationId) {
+          setOpenHistory({ id: node.generationId, assetId: node.asset?.id });
+          setLibraryOpen(true);
+        }
         break;
-      }
+      case "retry":
+        if (node) void retry(node).catch((err) => setActionError(extractError(err, "Retry failed.")));
+        break;
+      case "reuse-settings":
+        if (node?.generationId) {
+          void getGeneration(node.generationId).then((entry) => {
+            if (!entry || !runnableWorkflows(workflows, providerStatus).some((w) => w.id === entry.workflowUsed)) {
+              setActionError("The saved workflow is unavailable. Your prompt and model were left unchanged.");
+              return;
+            }
+            setComposerSeed(rerunSeed(entry, Date.now()));
+          }).catch((err) => setActionError(extractError(err, "Could not load settings.")));
+        }
+        break;
       case "copy-prompt":
         if (node?.prompt) {
           void navigator.clipboard.writeText(node.prompt).then(
@@ -644,6 +685,10 @@ function CanvasWorkspaceInner({
   }, [actionError]);
 
   // Refresh the library whenever another generation finishes.
+  const libraryCenter = {
+    x: ((LIBRARY_WIDTH + Math.max(LIBRARY_WIDTH + 1, dimensions.width - chatInset)) / 2 - state.viewport.x) / state.viewport.scale,
+    y: (dimensions.height / 2 - state.viewport.y) / state.viewport.scale,
+  };
   const succeededCount = useMemo(() => history.filter((g) => g.status === "succeeded").length, [history]);
 
 
@@ -796,18 +841,60 @@ function CanvasWorkspaceInner({
               assetUrl={assetUrl}
               workflows={workflows}
               refreshKey={succeededCount}
+              openHistory={openHistory}
+              showLineage={state.showLineage}
+              onToggleLineage={() => dispatch({ type: "TOGGLE_LINEAGE" })}
+              runnable={tools.runnable}
+              onPlaceComparison={async (items, title) => {
+                if (!items.length) return;
+                const { frame, children } = comparisonFrame(items, title, state.nodes, state.viewport, assetUrl);
+                dispatch({ type: "ADD_NODE", node: frame });
+                for (const node of children) dispatch({ type: "ADD_NODE", node, transient: true });
+                setLibraryOpen(false);
+                dispatch({ type: "SELECT_NODE", id: frame.id });
+                dispatch({ type: "FIT_TO_SELECTION", ids: [frame.id], containerWidth: dimensions.width, containerHeight: dimensions.height });
+              }}
+              threadControls={threadStore && {
+                store: threadStore, history,
+                onContinue: async (saved, latest) => {
+                  const last = saved?.turns.at(-1);
+                  const workflow = tools.runnable.find((w) => w.id === last?.workflowId);
+                  if (last && !workflow) throw new Error("The last model is unavailable. Check its provider in Settings.");
+                  if (latest && workflow?.supportsImageInput) {
+                    const existing = state.nodes.find((n) => !n.hidden && n.asset?.id === latest.asset.id);
+                    const id = existing?.id ?? await placeLibraryItem(latest, libraryCenter);
+                    selectImage(id);
+                  } else if (saved) {
+                    dispatch({ type: "SELECT_NODE", id: null });
+                  }
+                  thread.enter(saved?.id ?? "");
+                  setComposerSeed({ key: Date.now(), edit: true, prompt: "", workflowId: last?.workflowId, providerModelId: last?.providerModelId });
+                  setLibraryOpen(false);
+                },
+              }}
+              pipelines={{
+                runnable: tools.runnable,
+                selectedImageId: singleSelectedNode && isReferenceCandidate(singleSelectedNode) ? singleSelectedNode.id : undefined,
+                running: pipeline.running,
+                onRun: (saved, useSelection) => {
+                  pipeline.start(saved, useSelection ? singleSelectedNode ?? undefined : undefined);
+                  setLibraryOpen(false);
+                },
+              }}
+              onReplay={(generation, workflow, prompt, seed) => replay(generation, workflow, prompt, seed, singleSelectedNode ?? undefined)}
+              onEdit={async (item) => {
+                const existing = state.nodes.find((node) => !node.hidden && node.asset?.id === item.asset.id);
+                const id = existing?.id ?? await placeLibraryItem(item, libraryCenter);
+                selectImage(id);
+                setLibraryOpen(false);
+                setComposerSeed({ key: Date.now(), prompt: "", edit: true });
+              }}
               onClose={() => setLibraryOpen(false)}
               onReusePrompt={(prompt) => setComposerSeed({ key: Date.now(), prompt })}
               savedPrompts={savedPrompts}
               onSavedPromptsChange={onSavedPromptsChange}
               onPlace={(item) => {
-                // Centre of the part of the canvas not covered by the drawer or the agent panel.
-                const visibleLeft = LIBRARY_WIDTH;
-                const visibleRight = Math.max(visibleLeft + 1, dimensions.width - chatInset);
-                void placeLibraryItem(item, {
-                  x: ((visibleLeft + visibleRight) / 2 - state.viewport.x) / state.viewport.scale,
-                  y: (dimensions.height / 2 - state.viewport.y) / state.viewport.scale,
-                }).then((nodeId) => dispatch({ type: "SELECT_NODE", id: nodeId }));
+                void placeLibraryItem(item, libraryCenter).then((nodeId) => dispatch({ type: "SELECT_NODE", id: nodeId }));
               }}
             />
           </div>
@@ -1002,8 +1089,6 @@ function CanvasWorkspaceInner({
                 },
               });
 
-              exploreGenerationIds.current.set(result.generationId, singleSelectedNode.id);
-
               onRegisterGeneration({
                 generationId: result.generationId,
                 jobId: result.jobId,
@@ -1084,12 +1169,29 @@ function CanvasWorkspaceInner({
         {/* Prompt bar */}
         {composerShown && (
           <CanvasComposer
+            models={models}
+            barHeight={composerHeight}
             apiBaseUrl={apiBaseUrl}
             workflows={workflows}
             providerStatus={providerStatus}
-            selectedNodes={selectedNodes}
-            run={runGeneration}
-            busy={generationBusy}
+            selectedNodes={composerSelection}
+            savedPrompts={savedPrompts}
+            presets={presets}
+            thread={threadStore && thread}
+            onAttachImages={async (files) => {
+              if (attaching || !files.length) return;
+              setAttaching(true);
+              try {
+                const center = screenToBoard({ x: dimensions.width / 2, y: dimensions.height / 2 }, state.viewport);
+                if (!await attachImages(files, center)) setActionError("Some images could not be attached. Check the selection before generating.");
+              } catch (error) {
+                setActionError(extractError(error, "Could not attach the images."));
+              } finally {
+                setAttaching(false);
+              }
+            }}
+            run={thread.submit}
+            busy={generationBusy || attaching || thread.waiting}
             rightInset={chatInset}
             leftInset={leftInset}
             sidePadding={sidePadding}
@@ -1099,20 +1201,22 @@ function CanvasWorkspaceInner({
         )}
 
         {/* Tool / chain status */}
-        {(actionError || notice || tools.chainStatus) && (
+        {(actionError || notice || pipeline.message || tools.chainStatus) && (
           <div
             role="status"
             className="absolute left-1/2 top-14 z-30 flex max-w-md -translate-x-1/2 items-center gap-2 rounded-lg border border-zinc-200 bg-white py-1.5 pl-3 pr-1.5 text-xs text-zinc-700 shadow-lg dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
           >
-            <span className={`min-w-0 break-words ${actionError ? "text-red-600 dark:text-red-400" : ""}`}>{actionError ?? notice ?? tools.chainStatus}</span>
-            <button
+            <span className={`min-w-0 break-words ${actionError ? "text-red-600 dark:text-red-400" : ""}`}>{actionError ?? notice ?? (pipeline.message || tools.chainStatus)}</span>
+            {pipeline.running && !actionError && !notice ? (
+              <button type="button" onClick={pipeline.stop} className="shrink-0 font-medium hover:underline">Stop workflow</button>
+            ) : <button
               type="button"
               aria-label="Dismiss"
-              onClick={() => { setActionError(null); setNotice(null); tools.clearChainStatus(); }}
+              onClick={() => { setActionError(null); setNotice(null); tools.clearChainStatus(); if (!pipeline.running) pipeline.dismiss(); }}
               className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-700 dark:hover:text-zinc-200"
             >
               <TbX size={12} />
-            </button>
+            </button>}
           </div>
         )}
 

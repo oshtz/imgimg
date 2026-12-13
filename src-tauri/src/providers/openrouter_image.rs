@@ -47,6 +47,20 @@ pub(crate) fn reported_cost_usd(response: &serde_json::Value) -> Option<f64> {
         .filter(|cost| cost.is_finite() && *cost >= 0.0)
 }
 
+/// The single image aliases the first entry in the ordered list.
+fn user_content(text: String, image: Option<&str>, images: Option<&[String]>) -> serde_json::Value {
+    let images = images.unwrap_or_default();
+    if images.is_empty() && image.is_none() {
+        return text.into();
+    }
+    let mut parts = vec![serde_json::json!({"type":"text","text":text})];
+    let fallback = image.filter(|_| images.is_empty());
+    for url in images.iter().map(String::as_str).chain(fallback) {
+        parts.push(serde_json::json!({"type":"image_url","image_url":{"url":url}}));
+    }
+    parts.into()
+}
+
 /// Generate a single image via OpenRouter and store it.
 pub(crate) async fn generate_single_image(
     client: &reqwest::Client,
@@ -85,41 +99,10 @@ pub(crate) async fn generate_single_image(
         prompt.to_string()
     };
 
-    let has_images = image.is_some() || images.map(|i| !i.is_empty()).unwrap_or(false);
-
-    if has_images {
-        // Multimodal message
-        let mut content_parts = vec![serde_json::json!({
-            "type": "text",
-            "text": text_content,
-        })];
-
-        if let Some(img_url) = image {
-            content_parts.push(serde_json::json!({
-                "type": "image_url",
-                "image_url": { "url": img_url },
-            }));
-        }
-
-        if let Some(imgs) = images {
-            for img_url in imgs {
-                content_parts.push(serde_json::json!({
-                    "type": "image_url",
-                    "image_url": { "url": img_url },
-                }));
-            }
-        }
-
-        messages.push(serde_json::json!({
-            "role": "user",
-            "content": content_parts,
-        }));
-    } else {
-        messages.push(serde_json::json!({
-            "role": "user",
-            "content": text_content,
-        }));
-    }
+    messages.push(serde_json::json!({
+        "role": "user",
+        "content": user_content(text_content, image, images),
+    }));
 
     let modalities = if is_image_only_model(model) {
         serde_json::json!(["image"])
@@ -423,6 +406,26 @@ fn aspect_ratio_prefix(ar: &str) -> &'static str {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn references_preserve_order_and_repeats_without_duplicating_the_primary() {
+        let images = ["a".into(), "b".into(), "a".into()];
+        let parts = user_content("fox".into(), Some("a"), Some(&images));
+        assert_eq!(
+            parts,
+            json!([
+                {"type":"text","text":"fox"},
+                {"type":"image_url","image_url":{"url":"a"}},
+                {"type":"image_url","image_url":{"url":"b"}},
+                {"type":"image_url","image_url":{"url":"a"}}
+            ])
+        );
+        assert_eq!(
+            user_content("fox".into(), Some("a"), Some(&[]))[1]["image_url"]["url"],
+            "a"
+        );
+        assert_eq!(user_content("fox".into(), None, None), "fox");
+    }
 
     // ── reported_cost_usd ──
 

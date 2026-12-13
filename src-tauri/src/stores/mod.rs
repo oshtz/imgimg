@@ -8,6 +8,7 @@ pub mod generation_store;
 pub mod library_store;
 pub mod lora_settings;
 pub mod pinned_workflow;
+pub mod pipelines;
 pub mod preset_settings;
 pub mod saved_prompts;
 pub mod workflow_org;

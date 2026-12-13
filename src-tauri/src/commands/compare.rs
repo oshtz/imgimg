@@ -4,7 +4,7 @@ use tauri::State;
 use crate::error::AppResult;
 use crate::providers::health::{ProviderHealthService, ProviderStatus};
 use crate::state::AppState;
-use crate::stores::{generation_store, workflow_store};
+use crate::stores::{generation_store, library_store, workflow_store};
 
 // ── Compare Models ──
 
@@ -179,7 +179,9 @@ pub async fn get_compare_groups(state: State<'_, AppState>) -> AppResult<Compare
     let mut groups: std::collections::HashMap<String, CompareGroup> =
         std::collections::HashMap::new();
 
-    for gen in &all_generations {
+    // Recent generations are newest first. Restore the submitted model order
+    // inside each row, then sort the groups by recency below.
+    for gen in all_generations.iter().rev() {
         let compare_group_id = gen
             .workflow_params
             .as_ref()
@@ -202,12 +204,15 @@ pub async fn get_compare_groups(state: State<'_, AppState>) -> AppResult<Compare
             })
             .unwrap_or("comfyui");
 
+        let model = library_store::model_key(gen);
         let entry = CompareGroupEntry {
             generation_id: gen.id.clone(),
             workflow_id: gen.workflow_used.clone(),
-            workflow_label: wf
-                .map(|w| w.label.clone())
-                .unwrap_or_else(|| gen.workflow_used.clone()),
+            workflow_label: if model == gen.workflow_used {
+                wf.map(|w| w.label.clone()).unwrap_or(model)
+            } else {
+                model
+            },
             provider: engine.to_string(),
             status: gen.status.clone(),
             assets: gen.assets.clone(),
@@ -215,18 +220,14 @@ pub async fn get_compare_groups(state: State<'_, AppState>) -> AppResult<Compare
 
         groups
             .entry(group_id.clone())
-            .and_modify(|g| {
-                g.entries.push(entry.clone());
-                if gen.created_at < g.created_at {
-                    g.created_at = gen.created_at.clone();
-                }
-            })
             .or_insert_with(|| CompareGroup {
                 group_id,
                 prompt: gen.prompt.clone(),
                 created_at: gen.created_at.clone(),
-                entries: vec![entry],
-            });
+                entries: Vec::new(),
+            })
+            .entries
+            .push(entry);
     }
 
     let mut sorted: Vec<CompareGroup> = groups.into_values().collect();

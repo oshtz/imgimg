@@ -10,13 +10,15 @@ const PROMPT_FIELD_NAMES = ["prompt", "text", "input_text"];
 
 // Field names handled by dedicated UI controls (aspect ratio picker, seed, etc.)
 // rather than as dynamic parameters.
-const DEDICATED_UI_FIELD_NAMES = ["aspect_ratio", "seed"];
+const DEDICATED_UI_FIELD_NAMES = ["aspect_ratio"];
 
 export function convertSchemaToParameters(
   schema: Record<string, any>,
   definitions?: Record<string, any>
-): { parameters: WorkflowParameter[]; fileInputKeys: string[]; maxFileInputs: number | null; promptField: string } {
-  const properties: Record<string, any> = schema.properties ?? schema;
+): { parameters: WorkflowParameter[]; seedParameter?: WorkflowParameter; fileInputKeys: string[]; maxFileInputs: number | null; promptField: string } {
+  // FAL may reference the entire request body through a sibling definition.
+  const input = resolveProperty(schema, definitions);
+  const properties: Record<string, any> = input.properties ?? input;
   const parameters: WorkflowParameter[] = [];
   const fileInputKeys: string[] = [];
   let maxFileInputs: number | null = null;
@@ -72,7 +74,7 @@ export function convertSchemaToParameters(
     }
 
     // Common file input field names — check schema type to determine string vs array
-    if (/^(image_url|image|audio|video|mask|reference_audio|input_image|init_image|image_input)$/i.test(name)) {
+    if (/^(image_urls?|images?|audio|video|mask|reference_audio|input_images?|init_image|image_inputs?|reference_images?)$/i.test(name)) {
       fileInputKeys.push(schemaType === "array" ? `${name}[]` : name);
       if (schemaType === "array" && maxFileInputs === null && inferredMaxFileInputs !== null) {
         maxFileInputs = inferredMaxFileInputs;
@@ -151,7 +153,12 @@ export function convertSchemaToParameters(
     // Skip arrays, objects, and other complex types
   }
 
-  return { parameters, fileInputKeys, maxFileInputs, promptField };
+  const seedParameter = parameters.find((param) => param.name === "seed" && param.type === "number");
+  return {
+    parameters: parameters.filter((param) => param.name !== "seed"),
+    ...(seedParameter && { seedParameter }),
+    fileInputKeys, maxFileInputs, promptField,
+  };
 }
 
 function inferMaxFileInputs(prop: Record<string, any>, description?: string): number | null {

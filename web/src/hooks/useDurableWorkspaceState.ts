@@ -1,4 +1,4 @@
-import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { getWorkspaceState, isTauri, saveWorkspaceState } from "../tauri-api";
 
 type WorkspaceStateKey = "iterate_threads" | "audio_metadata";
@@ -16,9 +16,10 @@ export function useDurableWorkspaceState<T>(
   key: WorkspaceStateKey,
   legacyKey: string,
   fallback: T,
-): [T, Dispatch<SetStateAction<T>>] {
+): [T, Dispatch<SetStateAction<T>>, "ready" | "loading" | "error"] {
   const [value, setValue] = useState<T>(() => readLegacy(legacyKey, fallback));
-  const [loaded, setLoaded] = useState(() => !isTauri());
+  const loaded = useRef(value);
+  const [status, setStatus] = useState<"ready" | "loading" | "error">(() => isTauri() ? "loading" : "ready");
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -28,29 +29,35 @@ export function useDurableWorkspaceState<T>(
         const stored = await getWorkspaceState<T>(key);
         if (cancelled) return;
         if (stored !== null) {
+          loaded.current = stored;
           setValue(stored);
         } else {
           const legacy = readLegacy(legacyKey, fallback);
+          loaded.current = legacy;
           setValue(legacy);
           await saveWorkspaceState(key, legacy);
           localStorage.removeItem(legacyKey);
         }
+        if (!cancelled) setStatus("ready");
       } catch (error) {
         console.error(`Failed to load durable workspace state: ${key}`, error);
-      } finally {
-        if (!cancelled) setLoaded(true);
+        if (!cancelled) setStatus("error");
       }
     })();
     return () => { cancelled = true; };
   }, [key, legacyKey]);
 
   useEffect(() => {
-    if (!loaded || !isTauri()) return;
+    if (status !== "ready" || !isTauri() || Object.is(loaded.current, value)) return;
     const timeout = window.setTimeout(() => {
-      void saveWorkspaceState(key, value);
+      loaded.current = value;
+      void saveWorkspaceState(key, value).catch((error) => {
+        console.error(`Failed to save durable workspace state: ${key}`, error);
+        setStatus("error");
+      });
     }, 250);
     return () => window.clearTimeout(timeout);
-  }, [key, loaded, value]);
+  }, [key, status, value]);
 
-  return [value, setValue];
+  return [value, setValue, status];
 }

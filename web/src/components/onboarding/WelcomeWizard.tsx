@@ -10,7 +10,6 @@ interface ProviderConfig {
   keyPlaceholder: string;
   signupUrl: string;
   signupLabel: string;
-  recommended?: boolean;
 }
 
 const PROVIDERS: ProviderConfig[] = [
@@ -21,7 +20,6 @@ const PROVIDERS: ProviderConfig[] = [
     keyPlaceholder: "r8_...",
     signupUrl: "https://replicate.com/account/api-tokens",
     signupLabel: "replicate.com",
-    recommended: true,
   },
   {
     id: "fal",
@@ -49,38 +47,43 @@ interface ProviderState {
   expanded: boolean;
 }
 
+type ComfyCheck = "idle" | "checking" | "offline" | { url: string };
+
 export function WelcomeWizard(props: {
-  onComplete: () => void;
+  onComplete: (prompt?: string, openWorkflows?: boolean) => void;
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const [step, setStep] = useState<Step>("welcome");
   const [providerStates, setProviderStates] = useState<Record<string, ProviderState>>(() => {
     const initial: Record<string, ProviderState> = {};
     for (const p of PROVIDERS) {
-      initial[p.id] = { key: "", status: "idle", expanded: p.recommended ?? false };
+      initial[p.id] = { key: "", status: "idle", expanded: false };
     }
     return initial;
   });
-  const [saving, setSaving] = useState(false);
+  const [comfy, setComfy] = useState<ComfyCheck>("idle");
+  const checking = comfy === "checking" || Object.values(providerStates).some((p) => p.status === "validating");
 
-  const configuredProviders = PROVIDERS.filter(
-    (p) => ["verified", "configured"].includes(providerStates[p.id]?.status)
-  );
-
-  const handleSkip = useCallback(async () => {
-    setSaving(true);
+  async function checkComfy() {
+    setComfy("checking");
     try {
-      setOnboardingCompleted();
-      props.onComplete();
-    } finally {
-      setSaving(false);
+      const { comfyui } = await tauri.getProviderStatus();
+      const instance = comfyui.instances.find((item) => item.healthy);
+      setComfy(instance ? { url: new URL(instance.url).origin } : "offline");
+    } catch {
+      setComfy("offline");
     }
-  }, [props]);
+  }
+
+  function finish(prompt?: string, openWorkflows = false) {
+    setOnboardingCompleted();
+    props.onComplete(prompt?.trim() || undefined, openWorkflows);
+  }
 
   const handleKeyChange = useCallback((providerId: string, value: string) => {
     setProviderStates((prev) => ({
       ...prev,
-      [providerId]: { ...prev[providerId], key: value, status: value ? "idle" : "idle" },
+      [providerId]: { ...prev[providerId], key: value, status: "idle" },
     }));
   }, []);
 
@@ -120,20 +123,6 @@ export function WelcomeWizard(props: {
     }));
   }, []);
 
-  const handleContinue = useCallback(async () => {
-    setSaving(true);
-    try {
-      setOnboardingCompleted();
-      setStep("done");
-    } finally {
-      setSaving(false);
-    }
-  }, []);
-
-  const handleFinish = useCallback(() => {
-    props.onComplete();
-  }, [props]);
-
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
@@ -158,12 +147,11 @@ export function WelcomeWizard(props: {
 
   return (
     <div className="fixed inset-0 z-9999 flex items-center justify-center bg-black/60 backdrop-blur-xs">
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="onboarding-title" className="relative mx-4 w-full max-w-lg rounded-2xl border border-zinc-200 bg-white p-8 shadow-2xl dark:border-zinc-800 dark:bg-zinc-950">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="onboarding-title" className="relative mx-4 max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-zinc-200 bg-white p-8 shadow-2xl dark:border-zinc-800 dark:bg-zinc-950">
         {step === "welcome" && (
           <WelcomeStep
             onGetStarted={() => setStep("providers")}
-            onSkip={handleSkip}
-            saving={saving}
+            onSkip={() => finish()}
           />
         )}
         {step === "providers" && (
@@ -173,16 +161,14 @@ export function WelcomeWizard(props: {
             onKeyChange={handleKeyChange}
             onValidate={handleValidateKey}
             onToggleExpanded={toggleExpanded}
-            onContinue={handleContinue}
-            saving={saving}
+            comfy={comfy}
+            onCheckComfy={checkComfy}
+            onContinue={() => setStep("done")}
+            checking={checking}
           />
         )}
         {step === "done" && (
-          <DoneStep
-            configuredProviders={configuredProviders}
-            allProviders={PROVIDERS}
-            onFinish={handleFinish}
-          />
+          <DoneStep local={typeof comfy === "object"} onFinish={finish} />
         )}
       </div>
     </div>
@@ -192,7 +178,6 @@ export function WelcomeWizard(props: {
 function WelcomeStep(props: {
   onGetStarted: () => void;
   onSkip: () => void;
-  saving: boolean;
 }) {
   return (
     <div className="flex flex-col items-center gap-6 text-center">
@@ -200,8 +185,8 @@ function WelcomeStep(props: {
         Welcome to imgimg
       </h1>
       <p className="max-w-sm text-sm text-zinc-500 dark:text-zinc-400">
-        Generate images, videos, and audio using AI models from multiple providers.
-        Let's connect a provider so you can start creating.
+        Generate on your own hardware with ComfyUI or use a cloud provider.
+        Keep your prompts, references and results together on one board.
       </p>
       <div className="flex flex-col gap-2">
         <button
@@ -214,7 +199,6 @@ function WelcomeStep(props: {
         <button
           type="button"
           onClick={props.onSkip}
-          disabled={props.saving}
           className="rounded-lg px-6 py-2 text-sm text-zinc-500 transition-colors hover:text-zinc-700 disabled:opacity-50 dark:text-zinc-400 dark:hover:text-zinc-300"
         >
           Skip Setup
@@ -231,20 +215,40 @@ function ProvidersStep(props: {
   onValidate: (provider: ProviderConfig) => void;
   onToggleExpanded: (providerId: string) => void;
   onContinue: () => void;
-  saving: boolean;
+  comfy: ComfyCheck;
+  onCheckComfy: () => void;
+  checking: boolean;
 }) {
   return (
     <div className="flex flex-col gap-5">
       <div>
         <h2 id="onboarding-title" className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">
-          Connect your providers
+          Choose where to generate
         </h2>
         <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-          Add an API key for at least one provider. Workflows for each provider will appear automatically.
+          Check your local server or add a cloud API key. You can also explore the board without connecting.
         </p>
       </div>
 
       <div className="flex flex-col gap-3">
+        <div className="flex items-center gap-3 rounded-lg border border-zinc-200 px-4 py-3 dark:border-zinc-800">
+          <div className="min-w-0 flex-1">
+            <h3 className="text-sm font-medium text-zinc-900 dark:text-zinc-100">ComfyUI</h3>
+            <p role="status" className="mt-0.5 break-words text-xs text-zinc-500 dark:text-zinc-400">
+              {typeof props.comfy === "object" ? `Connected to ${props.comfy.url}`
+                : props.comfy === "offline" ? "Start ComfyUI and check again in 10 seconds. The default is localhost:8188."
+                : "Use a running server. No API key needed."}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={props.onCheckComfy}
+            disabled={props.comfy === "checking"}
+            className="rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-200 disabled:opacity-50 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+          >
+            {props.comfy === "checking" ? "Checking…" : "Check connection"}
+          </button>
+        </div>
         {props.providers.map((provider) => {
           const state = props.providerStates[provider.id];
           return (
@@ -260,17 +264,13 @@ function ProvidersStep(props: {
         })}
       </div>
 
-      <div className="rounded-lg border border-zinc-100 bg-zinc-50 px-4 py-3 text-xs text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900/50 dark:text-zinc-400">
-        Run models locally? You can connect a ComfyUI server later in Settings.
-      </div>
-
       <button
         type="button"
         onClick={props.onContinue}
-        disabled={props.saving}
+        disabled={props.checking}
         className="rounded-lg bg-zinc-900 hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 dark:disabled:bg-zinc-800 dark:disabled:text-zinc-500 px-6 py-2.5 text-sm font-medium text-white transition-colors"
       >
-        {props.saving ? "Setting up..." : "Continue"}
+        Continue
       </button>
     </div>
   );
@@ -297,11 +297,6 @@ function ProviderCard(props: {
             <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
               {provider.label}
             </span>
-            {provider.recommended && (
-              <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[10px] font-medium text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
-                recommended
-              </span>
-            )}
             {state.status === "verified" && (
               <span className="flex items-center gap-1 text-[10px] font-medium text-green-600 dark:text-green-400">
                 <TbCheck className="h-3 w-3" /> Verified
@@ -339,6 +334,7 @@ function ProviderCard(props: {
               id={`provider-key-${provider.id}`}
               aria-label={`${provider.label} API key`}
               type="password"
+              disabled={state.status === "validating"}
               value={state.key}
               onChange={(e) => props.onKeyChange(e.target.value)}
               placeholder={`API Token: ${provider.keyPlaceholder}`}
@@ -371,74 +367,55 @@ function ProviderCard(props: {
 }
 
 function DoneStep(props: {
-  configuredProviders: ProviderConfig[];
-  allProviders: ProviderConfig[];
-  onFinish: () => void;
+  local: boolean;
+  onFinish: (prompt?: string, openWorkflows?: boolean) => void;
 }) {
-  const configuredIds = new Set(props.configuredProviders.map((p) => p.id));
-
-  // Map provider to workflow names
-  const PROVIDER_WORKFLOWS: Record<string, string[]> = {
-    replicate: ["Replicate Image", "Replicate Video", "Replicate Audio"],
-    fal: ["FAL Image", "FAL Video", "FAL Audio"],
-    openrouter: ["OpenRouter Image"],
-  };
-
+  const [prompt, setPrompt] = useState("A tiny lighthouse on a rocky island at blue hour, warm windows, hand-painted gouache");
   return (
-    <div className="flex flex-col items-center gap-6 text-center">
-      <h2 id="onboarding-title" className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">
-        You're ready to create
-      </h2>
-
-      <div className="w-full text-left">
-        <p className="mb-3 text-xs font-medium text-zinc-500 dark:text-zinc-400">
-          Your workflows:
+    <div className="flex flex-col gap-5">
+      <div>
+        <h2 id="onboarding-title" className="text-lg font-semibold text-zinc-900 dark:text-zinc-100">
+          Start your first board
+        </h2>
+        <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
+          Edit this example or write your own. Pick a workflow on the board and press Generate when ready.
         </p>
-        <div className="flex flex-col gap-1">
-          {props.allProviders.map((provider) => {
-            const isConfigured = configuredIds.has(provider.id);
-            const workflows = PROVIDER_WORKFLOWS[provider.id] ?? [];
-            return workflows.map((wfName) => (
-              <div
-                key={wfName}
-                className="flex items-center gap-2 rounded px-2 py-1 text-sm"
-              >
-                {isConfigured ? (
-                  <TbCheck className="h-4 w-4 text-green-600 dark:text-green-400" />
-                ) : (
-                  <span className="h-4 w-4" />
-                )}
-                <span
-                  className={
-                    isConfigured
-                      ? "text-zinc-800 dark:text-zinc-200"
-                      : "text-zinc-400 dark:text-zinc-600"
-                  }
-                >
-                  {wfName}
-                </span>
-                {!isConfigured && (
-                  <span className="ml-auto text-[10px] text-zinc-400 dark:text-zinc-600">
-                    add API key in Settings
-                  </span>
-                )}
-              </div>
-            ));
-          })}
-        </div>
       </div>
-
-      <p className="text-xs text-zinc-500 dark:text-zinc-400">
-        Pick a workflow from the sidebar, choose a model, type a prompt, and hit Generate.
-      </p>
-
-      <button
-        type="button"
-        onClick={props.onFinish}
-        className="rounded-lg bg-zinc-900 px-6 py-2.5 text-sm font-medium text-white transition-colors hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
-      >
-        Start Creating
-      </button>
+      <textarea
+        aria-label="First prompt"
+        className="w-full resize-none rounded-lg border border-zinc-200 bg-white p-3 text-sm text-zinc-800 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+        rows={3}
+        value={prompt}
+        onChange={(event) => setPrompt(event.target.value)}
+      />
+      {props.local && (
+        <div className="text-sm text-zinc-500 dark:text-zinc-400">
+          <p>For local generation, add a single-image workflow in Settings → Workflows.</p>
+          <button
+            type="button"
+            onClick={() => props.onFinish(prompt, true)}
+            className="mt-1 underline underline-offset-2"
+          >
+            Add a ComfyUI workflow
+          </button>
+        </div>
+      )}
+      <div className="flex justify-end gap-2">
+        <button
+          type="button"
+          onClick={() => props.onFinish()}
+          className="rounded-lg px-4 py-2.5 text-sm text-zinc-500 hover:text-zinc-700 dark:text-zinc-400 dark:hover:text-zinc-300"
+        >
+          Start blank
+        </button>
+        <button
+          type="button"
+          onClick={() => props.onFinish(prompt)}
+          className="rounded-lg bg-zinc-900 px-6 py-2.5 text-sm font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
+        >
+          Open board
+        </button>
+      </div>
     </div>
   );
 }

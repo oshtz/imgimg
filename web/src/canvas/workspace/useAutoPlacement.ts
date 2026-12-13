@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { getGeneration } from "../../tauri-api";
 import type { CanvasNode } from "../types";
 import type { Asset, Generation } from "../../types";
 import { findFreePositionsForBatch } from "../placement";
@@ -8,14 +9,15 @@ import { isMeshAsset, meshTitle } from "../mesh/meshFormats";
 import { DEFAULT_MESH_FRAME } from "../mesh/meshView";
 import { NON_PLACEABLE_TYPES } from "./types";
 
-/** How long a failed skeleton stays visible before it is removed. */
-const FAILED_SKELETON_LINGER_MS = 8000;
-
 /** Node `type` for a placed asset: undefined keeps the image default. */
 function nodeTypeForAsset(asset: Asset): "video" | "audio" | "mesh" | undefined {
   if (isMeshAsset(asset)) return "mesh";
   const kind = mediaKindForAsset(asset);
   return kind === "image" ? undefined : kind;
+}
+
+function isActive(gen: Generation) {
+  return gen.status === "queued" || gen.status === "running" || gen.status === "cancel_requested";
 }
 
 type Viewport = { x: number; y: number; scale: number };
@@ -29,7 +31,6 @@ type Params = {
   assetUrl: (asset: Asset) => string;
   dispatch: (action: any) => void;
   currentUser: { id: string; email: string } | null;
-  exploreGenerationIds: React.MutableRefObject<Map<string, string>>;
   pendingInpaintOps: React.MutableRefObject<Map<string, { nodeId: string; prevAssetCount: number }>>;
 };
 
@@ -42,7 +43,6 @@ export function useAutoPlacement({
   assetUrl,
   dispatch,
   currentUser,
-  exploreGenerationIds,
   pendingInpaintOps,
 }: Params) {
   // Build an index of generation IDs from completed chat tool calls.
@@ -51,18 +51,17 @@ export function useAutoPlacement({
     for (const m of chatMessages) {
       if (!m.toolCalls) continue;
       for (const tc of m.toolCalls) {
-        if (tc.status === "completed" && tc.result?.generationId) {
+        // Only older tool calls lack a cell. A missing linked cell means the
+        // user removed it and must not be recreated from chat.
+        if (tc.status === "completed" && tc.result?.generationId && !tc.result.nodeId) {
           ids.add(tc.result.generationId);
         }
       }
     }
     return ids;
   }, [chatMessages]);
-  const canvasGenerationIdsRef = useRef(canvasGenerationIds);
-  canvasGenerationIdsRef.current = canvasGenerationIds;
 
   const placedGenerationIds = useRef<Set<string>>(new Set());
-  const failedGenerationIds = useRef<Set<string>>(new Set());
 
   // On initial load only: seed placedGenerationIds from chat tool call results
   const initialSeedDone = useRef(false);
@@ -83,45 +82,94 @@ export function useAutoPlacement({
     }
   }, [nodes, canvasGenerationIds, loading, history]);
 
-  // Keep refs to avoid triggering auto-placement on viewport/nodes changes
-  const nodesRef = useRef(nodes);
-  nodesRef.current = nodes;
   const viewportRef = useRef(viewport);
   viewportRef.current = viewport;
 
-  // Auto-place completed generations
+  // A fast job can finish before registration, so even a queued entry in
+  // recent history may be stale. Give normal events time to arrive first.
+  const recent = useMemo(() => new Map(history.map((gen) => [gen.id, gen])), [history]);
+  const pending = useMemo(() => {
+    const ids = new Map<string, boolean>();
+    for (const node of nodes) {
+      if (!node.loadingStatus || node.loadingStatus === "failed" || !node.generationId) continue;
+      const gen = recent.get(node.generationId);
+      if (!gen || isActive(gen)) ids.set(node.generationId, !gen);
+    }
+    return JSON.stringify([...ids]);
+  }, [nodes, recent]);
+  const [recovered, setRecovered] = useState(new Map<string, Generation | null>());
+  useEffect(() => {
+    if (loading || pending === "[]") {
+      setRecovered((prev) => prev.size ? new Map() : prev);
+      return;
+    }
+    const jobs: [string, boolean][] = JSON.parse(pending);
+    let cancelled = false;
+    const timers = new Map<string, ReturnType<typeof setTimeout>>();
+    async function refresh(id: string, delay: number) {
+      try {
+        const gen = await getGeneration(id);
+        if (cancelled) return;
+        if (!gen || !isActive(gen)) {
+          setRecovered((prev) => new Map(prev).set(id, gen));
+          return;
+        }
+      } catch (error) {
+        console.error("Could not load canvas generation", error);
+      }
+      if (!cancelled) timers.set(id, setTimeout(() => refresh(id, Math.min(delay * 2, 30_000)), delay));
+    }
+    for (const [id, missing] of jobs) {
+      if (missing) void refresh(id, 5000);
+      else timers.set(id, setTimeout(() => refresh(id, 10_000), 5000));
+    }
+    return () => {
+      cancelled = true;
+      timers.forEach((timer) => clearTimeout(timer));
+    };
+  }, [loading, pending]);
+
   useEffect(() => {
     if (loading) return;
 
-    // A generation that failed after it started leaves its skeleton behind:
-    // say why on the node, then clear it.
-    for (const gen of history) {
-      if (gen.status !== "failed" || failedGenerationIds.current.has(gen.id)) continue;
-      const skeletons = nodesRef.current.filter((n) => n.generationId === gen.id && n.loadingStatus && n.loadingStatus !== "failed");
-      if (skeletons.length === 0) continue;
-      failedGenerationIds.current.add(gen.id);
-      exploreGenerationIds.current.delete(gen.id);
-      for (const skeleton of skeletons) {
-        dispatch({
-          type: "UPDATE_NODE",
-          id: skeleton.id,
-          transient: true,
-          updates: { loadingStatus: "failed", loadingLabel: `Failed: ${gen.error || "generation failed"}` },
-        });
-        setTimeout(() => dispatch({ type: "REMOVE_NODE", id: skeleton.id }), FAILED_SKELETON_LINGER_MS);
+    // The cell is the durable link to the job. Quitting, switching boards or
+    // undoing a deletion may restore it after the job has already finished.
+    const ready: { gen: Generation; slot?: CanvasNode }[] = [];
+    for (const node of nodes) {
+      if (!node.loadingStatus || !node.generationId) continue;
+      const live = recent.get(node.generationId);
+      const gen = (!live || isActive(live)) && recovered.has(node.generationId) ? recovered.get(node.generationId) : live;
+      if (gen === undefined) continue;
+      if (gen?.status === "succeeded") {
+        ready.push({ gen, slot: node });
+        continue;
+      }
+      if (gen && isActive(gen)) {
+        // Retry assigns a new ID. Stale events for the old one must not
+        // reopen a failed cell restored from the saved board.
+        if (node.loadingStatus === "failed") continue;
+        const status = gen.status === "queued" ? "queued" : "running";
+        if (node.loadingStatus !== status) {
+          dispatch({ type: "UPDATE_NODE", id: node.id, transient: true, updates: { loadingStatus: status } });
+        }
+        continue;
+      }
+      const label = !gen ? "Generation no longer available"
+        : gen.status === "interrupted" ? "Interrupted" : gen.status === "cancelled" ? "Cancelled" : "Failed";
+      const loadingLabel = gen?.error ? `${label}: ${gen.error}` : label;
+      if (node.loadingStatus !== "failed" || node.loadingLabel !== loadingLabel) {
+        dispatch({ type: "UPDATE_NODE", id: node.id, transient: true, updates: { loadingStatus: "failed", loadingLabel } });
       }
     }
 
-    for (const gen of history) {
-      if (gen.status !== "succeeded" || gen.assets.length === 0) continue;
-      if (placedGenerationIds.current.has(gen.id)) continue;
+    for (const id of canvasGenerationIds) {
+      const gen = recent.get(id);
+      if (gen?.status === "succeeded" && !placedGenerationIds.current.has(id) && !ready.some((item) => item.gen.id === id)) {
+        ready.push({ gen });
+      }
+    }
 
-      const isCanvasGeneration = canvasGenerationIdsRef.current.has(gen.id);
-      const exploreSourceNodeId = exploreGenerationIds.current.get(gen.id);
-      const isExploreGeneration = exploreSourceNodeId !== undefined;
-
-      if (!isCanvasGeneration && !isExploreGeneration) continue;
-
+    for (const { gen, slot: existingLoadingNode } of ready) {
       const placeableAssets = gen.assets.filter(
         (a) => a.isActive !== false && !NON_PLACEABLE_TYPES.has(a.type)
       );
@@ -129,7 +177,6 @@ export function useAutoPlacement({
       if (placeableAssets.length === 0) continue;
 
       placedGenerationIds.current.add(gen.id);
-      if (isExploreGeneration) exploreGenerationIds.current.delete(gen.id);
 
       const isMesh = isMeshAsset(placeableAssets[0]!);
       const primaryKind = mediaKindForAsset(placeableAssets[0]!);
@@ -141,10 +188,6 @@ export function useAutoPlacement({
       const meshFields = isMesh ? { title: meshTitle(gen.prompt) } : {};
       const naturalW = genW > 0 ? genW : placementW;
       const naturalH = genH > 0 ? genH : placementH;
-
-      const existingLoadingNode = nodesRef.current.find(
-        (n) => n.generationId === gen.id && n.loadingStatus
-      );
 
       if (existingLoadingNode) {
         const asset = placeableAssets[0];
@@ -196,14 +239,14 @@ export function useAutoPlacement({
                 asset: extraAsset,
                 placedBy: currentUser ? { userId: currentUser.id, email: currentUser.email } : undefined,
                 prompt: gen.prompt || undefined,
-                sourceNodeId: exploreSourceNodeId || undefined,
+                sourceNodeId: existingLoadingNode.sourceNodeId,
               },
             });
           }
         }
       } else {
         const positions = findFreePositionsForBatch(
-          nodesRef.current, viewportRef.current, placeableAssets.length, placementW, placementH
+          nodes, viewportRef.current, placeableAssets.length, placementW, placementH
         );
 
         placeableAssets.forEach((asset, i) => {
@@ -229,13 +272,12 @@ export function useAutoPlacement({
               ...meshFields,
               placedBy: currentUser ? { userId: currentUser.id, email: currentUser.email } : undefined,
               prompt: gen.prompt || undefined,
-              sourceNodeId: exploreSourceNodeId || undefined,
             },
           });
         });
       }
     }
-  }, [loading, history, assetUrl, canvasGenerationIds, dispatch, currentUser, exploreGenerationIds]);
+  }, [loading, recent, recovered, nodes, assetUrl, canvasGenerationIds, dispatch, currentUser]);
 
   // Watch for inpaint/outpaint results
   useEffect(() => {

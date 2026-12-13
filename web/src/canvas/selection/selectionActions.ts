@@ -15,7 +15,9 @@ export type SelectionActionId =
   | "outpaint"
   | "remove-background"
   | "align"
-  | "rerun"
+  | "history"
+  | "retry"
+  | "reuse-settings"
   | "copy-prompt"
   | "zoom"
   | "duplicate"
@@ -67,6 +69,9 @@ export function selectionActions(nodes: CanvasNode[], can: SelectionCapabilities
 
   // What you can make from this item, most used first.
   const make: Array<{ id: SelectionActionId; label: string }> = [];
+  if (single?.loadingStatus === "failed" && single.generationId) {
+    make.push({ id: "retry", label: "Retry" });
+  }
   if (single && isReady(single)) {
     if (isMedia(single) && single.src) make.push({ id: "play", label: "Play" });
     if (isMesh(single) && single.src) {
@@ -74,6 +79,7 @@ export function selectionActions(nodes: CanvasNode[], can: SelectionCapabilities
       make.push({ id: "orbit", label: "Orbit" }, { id: "render-view", label: "Render view" });
     }
     if (toolInputForNodeType(single.type) && single.src) make.push({ id: "tools", label: "Tools" });
+    if (single.generationId) make.push({ id: "history", label: "History" });
     if (isImage(single)) {
       if (single.generationId) make.push({ id: "variations", label: "Variations" });
       make.push({ id: "crop", label: "Crop" });
@@ -92,8 +98,8 @@ export function selectionActions(nodes: CanvasNode[], can: SelectionCapabilities
     actions.push({ id: "fix-orientation", label: "Fix orientation (turn upright)", placement: "more", section: "make" });
   }
 
-  if (single?.prompt) {
-    if (single.generationId) actions.push({ id: "rerun", label: "Rerun with the same settings", placement: "more", section: "prompt" });
+  if (single?.prompt && isReady(single)) {
+    if (single.generationId) actions.push({ id: "reuse-settings", label: "Load prompt and model", placement: "more", section: "prompt" });
     actions.push({ id: "copy-prompt", label: "Copy prompt", placement: "more", section: "prompt" });
   }
 

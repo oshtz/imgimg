@@ -100,6 +100,9 @@ describe("iterate state helpers", () => {
           assets: [
             asset({ id: "preview", type: "preview" }),
             asset({ id: "audio", type: "audio" }),
+            asset({ id: "pending", type: "placeholder" }),
+            asset({ id: "inactive", type: "image", isActive: false }),
+            asset({ id: "mesh", type: "mesh", url: "/storage/mesh.glb" }),
             asset({ id: "image", type: "portrait" }),
           ],
         }),

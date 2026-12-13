@@ -15,6 +15,7 @@ import type {
   LibraryTagCount,
   Model,
   ModelPrice,
+  Pipeline,
   SpendSummary,
 } from "./types";
 import type {
@@ -193,6 +194,26 @@ export async function deleteGeneration(id: string) {
 
 export async function cancelGeneration(id: string) {
   return invoke<Generation>("cancel_generation", { id });
+}
+
+export async function replayGeneration(id: string, prompt: string, seed: number) {
+  return invoke<Generation>("replay_generation", { id, prompt, seed });
+}
+
+export function listPipelines() {
+  return invoke<Pipeline[]>("list_pipelines");
+}
+
+export function savePipeline(name: string, steps: { generationId: string; prompt: string }[]) {
+  return invoke<Pipeline>("save_pipeline", { name, steps });
+}
+
+export function deletePipeline(id: string) {
+  return invoke<void>("delete_pipeline", { id });
+}
+
+export function runPipelineStep(id: string, index: number, prompt: string, image?: string, parentGenerationId?: string) {
+  return invoke<Generation>("run_pipeline_step", { id, index, prompt, image, parentGenerationId });
 }
 
 export async function retryGeneration(id: string) {

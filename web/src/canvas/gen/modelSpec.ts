@@ -1,6 +1,6 @@
-import type { ApiBaseUrl } from "../../api";
+import type { ApiBaseUrl, WorkflowParameter } from "../../api";
 import { getFalModelParameters, getReplicateModelParameters } from "../../client";
-import { dynamicProviderFor, targetKey, type GenerationTarget } from "./targets";
+import { dynamicProviderFor, referenceLimit, targetKey, type GenerationTarget } from "./targets";
 
 /** What a provider model's input schema says about how to call it. */
 export type ModelInputSpec = {
@@ -9,15 +9,32 @@ export type ModelInputSpec = {
   /** Name of the prompt input when it is not "prompt". */
   promptField?: string;
   maxFileInputs?: number | null;
+  parameters?: WorkflowParameter[];
+  seedParameter?: WorkflowParameter;
 };
+
+/** Only count image slots. A mask, soundtrack or video is not a second reference. */
+export function modelReferenceLimit({ workflow }: GenerationTarget, spec?: ModelInputSpec): number {
+  if (!workflow.supportsImageInput) return 0;
+  if (!spec?.fileInputKeys) return referenceLimit(workflow);
+  const keys = spec.fileInputKeys.filter((key) =>
+    !/mask|audio|sound|music|depth|normal_map|model_url|lora/i.test(key) &&
+    (!/video/i.test(key) || /image|frame/i.test(key)),
+  );
+  if (!keys.length) return 0;
+  const cap = keys.some((key) => key.endsWith("[]")) ? spec.maxFileInputs ?? workflow.maxImageInputs ?? Infinity : keys.length;
+  return Math.min(cap, workflow.maxImageInputs || cap);
+}
 
 const cache = new Map<string, Promise<ModelInputSpec>>();
 
 /** Normalise a raw schema lookup into the fields `createGeneration` takes. */
 export function specFromSchemaResult(result: unknown): ModelInputSpec {
   if (!result || typeof result !== "object") return {};
-  const raw = result as { fileInputKeys?: unknown; promptField?: unknown; maxFileInputs?: unknown };
+  const raw = result as ModelInputSpec;
   const spec: ModelInputSpec = {};
+  if (Array.isArray(raw.parameters)) spec.parameters = raw.parameters;
+  if (raw.seedParameter?.type === "number") spec.seedParameter = raw.seedParameter;
   if (Array.isArray(raw.fileInputKeys)) {
     spec.fileInputKeys = raw.fileInputKeys.filter((key): key is string => typeof key === "string");
   }
