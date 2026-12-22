@@ -6,14 +6,13 @@
  */
 
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { listen } from "@tauri-apps/api/event";
 import type {
   Asset,
   CurrentUser,
   Generation,
   LibraryCollection,
   LibraryTagCount,
-  Model,
   ModelPrice,
   Pipeline,
   SpendSummary,
@@ -39,11 +38,7 @@ export function isTauri(): boolean {
 // ──────────── Health ────────────
 
 export async function getHealth() {
-  const result = await invoke<{
-    status: string;
-    version: string;
-    database: string;
-  }>("health_check");
+  await invoke("health_check");
   return { ok: true };
 }
 
@@ -412,6 +407,7 @@ export async function saveCanvasState(params: {
   pinnedWorkflowIds?: string[];
   selectedProviderModelId?: string | null;
   activeEngine?: string | null;
+  connectors?: unknown[];
 }) {
   return invoke("save_canvas_state", params);
 }
@@ -703,10 +699,9 @@ export async function streamEnhancedPrompt(
 ): Promise<string> {
   const requestId = crypto.randomUUID();
   let fullText = "";
-  let unlisten: UnlistenFn | null = null;
 
   // Set up listener before invoking
-  unlisten = await listen<{
+  const unlisten = await listen<{
     requestId: string;
     chunk?: string;
     done?: boolean;
@@ -729,7 +724,7 @@ export async function streamEnhancedPrompt(
     });
     return result;
   } finally {
-    if (unlisten) unlisten();
+    unlisten();
   }
 }
 
@@ -741,6 +736,22 @@ export async function exploreVariants(prompt: string, count?: number, creativity
 
 export async function getStorageBasePath() {
   return invoke<string>("get_storage_base_path");
+}
+
+export type RestoreOutcome = { restored: boolean; detail: string };
+
+export async function createLibraryBackup(destination: string) {
+  return invoke<{ files: number; bytes: number }>("create_library_backup", { destination });
+}
+
+/** Checks the backup, then restarts the app to swap it in. */
+export async function restoreLibraryBackup(source: string) {
+  return invoke<void>("restore_library_backup", { source });
+}
+
+/** How a restore went, once, on the first start after it. */
+export async function takeRestoreNotice() {
+  return invoke<RestoreOutcome | null>("take_restore_notice");
 }
 
 export async function openStorageFolder() {
@@ -772,13 +783,6 @@ export async function getAppInfo() {
 }
 
 // ──────────── Compare ────────────
-
-export async function getCompareModels() {
-  return invoke<{
-    models: import("./api").CompareModel[];
-    providerStatus: import("./api").ProviderStatus;
-  }>("get_compare_models");
-}
 
 export async function getCompareGroups() {
   return invoke<{ groups: import("./api").CompareGroup[] }>("get_compare_groups");

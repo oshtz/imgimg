@@ -13,6 +13,7 @@ import { CanvasMinimap } from "./CanvasMinimap";
 import { LayersPanel } from "./LayersPanel";
 import { PresentationMode } from "./PresentationMode";
 import { TemplatePicker } from "./TemplatePicker";
+import { ConfirmDialog } from "../components/admin/ConfirmDialog";
 import { ExplorePopover } from "./ExplorePopover";
 
 import type { CanvasWorkspaceProps } from "./workspace/types";
@@ -42,7 +43,7 @@ import { isReferenceCandidate } from "./gen/referenceImages";
 import { useCanvasGenerate } from "./gen/useCanvasGenerate";
 import { ToolMenu } from "./tools/ToolMenu";
 import { useCanvasTools } from "./tools/useCanvasTools";
-import { findTool, toolInputForNodeType } from "./tools/catalog";
+import { findTool } from "./tools/catalog";
 import { useCanvasThread } from "./gen/useCanvasThread";
 import { comparisonFrame } from "./workspace/comparisonFrame";
 import { useMediaImport } from "./workspace/useMediaImport";
@@ -124,6 +125,7 @@ function CanvasWorkspaceInner({
     if (!libraryOpen) setOpenHistory(undefined);
   }, [libraryOpen]);
   const [presenting, setPresenting] = useState(false);
+  const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [canvasHintDismissed, setCanvasHintDismissedRaw] = useState(() => {
@@ -411,7 +413,8 @@ function CanvasWorkspaceInner({
     void exportCanvasAsImage(stageRef, selectedNodes.length > 0 ? selectedNodes : state.nodes);
   };
   const clearBoard = () => {
-    if (state.nodes.length === 0 || confirm("Clear everything from this board?")) dispatch({ type: "CLEAR_CANVAS" });
+    if (state.nodes.length === 0) dispatch({ type: "CLEAR_CANVAS" });
+    else setClearConfirmOpen(true);
   };
   const runBoardCommand = (id: string, at?: { x: number; y: number }) => {
     // Where a new item goes: under the pointer if the command was asked for there, else mid-view.
@@ -1249,6 +1252,18 @@ function CanvasWorkspaceInner({
           onClose={() => setTemplatePickerOpen(false)}
         />
       )}
+
+      <ConfirmDialog
+        isOpen={clearConfirmOpen}
+        title="Clear board"
+        message="Clear everything from this board? You can undo this until you close the board."
+        confirmLabel="Clear"
+        onConfirm={() => {
+          setClearConfirmOpen(false);
+          dispatch({ type: "CLEAR_CANVAS" });
+        }}
+        onCancel={() => setClearConfirmOpen(false)}
+      />
 
       {/* Chat panel (floating overlay) */}
       {chatOpen && (

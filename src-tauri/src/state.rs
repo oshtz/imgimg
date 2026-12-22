@@ -36,7 +36,7 @@ impl AppState {
         event_hub: EventHub,
     ) -> AppResult<Self> {
         let http_client = reqwest::Client::builder()
-            .user_agent("imgimg/0.1.0")
+            .user_agent(concat!("imgimg/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|e| AppError::Internal(format!("failed to create HTTP client: {e}")))?;
 

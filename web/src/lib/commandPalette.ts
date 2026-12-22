@@ -158,8 +158,6 @@ export function buildAppCommands(context: AppCommandContext): PaletteCommand[] {
   commands.push(
     { id: "view:generate", title: "Workflows", group: "Go to", keywords: "generate home dashboard" },
     { id: "view:gallery", title: "Gallery", group: "Go to", keywords: "history images" },
-    { id: "view:compare", title: "Compare models", group: "Go to" },
-    { id: "view:iterate", title: "Iterate", group: "Go to", keywords: "refine edit" },
     { id: "view:audio", title: "Audio desk", group: "Go to", keywords: "music speech sound" },
     { id: "view:prompts", title: "Saved prompts", group: "Go to", keywords: "library snippets" },
   );

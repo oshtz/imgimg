@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import { TbArrowBack, TbChevronDown, TbCopy, TbLayersSubtract, TbMusic, TbPhoto, TbSettings, TbSparkles, TbX } from "react-icons/tb";
 import { listEnhancerPresets, setActiveEnhancerPreset, type EnhancerPreset } from "../tauri-api";
 import type { Model, SavedPrompt } from "../types";
-import type { WorkflowParameter, UserPreset, ApiBaseUrl, DiscoveredModel } from "../api";
+import type { WorkflowParameter, UserPreset, DiscoveredModel } from "../api";
 import type { AspectRatio } from "../workflows";
 import type { PromptPosition } from "./preferences";
 import { ProviderModelPicker } from "./ReplicateModelPicker";
@@ -607,12 +607,6 @@ export function PromptCenterpiece(props: {
 
   const useTagOverlay = props.enableLoraTagging && tagRanges.length > 0;
 
-  const selectedModel = useMemo(() => {
-    const m = props.models.find((x) => x.id === props.selectedModelId);
-    return m ?? null;
-  }, [props.models, props.selectedModelId]);
-
-  const selectedModelLabel = selectedModel?.name ?? "Select model";
   const enhanceActive = props.state.enhancePrompt;
   const removeBackgroundsActive = props.state.removeItemBackgrounds;
   const canRevert = Boolean(props.originalPrompt && props.onRevertPrompt);

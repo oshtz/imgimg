@@ -13,6 +13,7 @@ use crate::providers::comfy_proxy::{
 use crate::providers::fal_proxy::FalProxy;
 use crate::providers::kie_proxy::KieProxy;
 use crate::providers::openrouter_proxy::{ImageGenParams, OpenRouterProxy};
+use crate::providers::remote_job::{AssetSlot, RemoteJob, RemoteJobGuard, RemoteProvider};
 use crate::providers::replicate_proxy::ReplicateProxy;
 use crate::providers::workflow_manager::{self, Engine, InjectParams};
 use crate::services::event_hub::EventHub;
@@ -22,6 +23,7 @@ use crate::stores::admin_settings;
 use crate::stores::generation_store;
 use crate::stores::library_store;
 use crate::stores::preset_settings;
+use crate::stores::remote_job_store;
 use crate::utils::ids::new_id;
 use crate::utils::time::now_iso;
 
@@ -329,6 +331,7 @@ pub struct GenerationEvent {
 }
 
 /// Shared state needed by dispatch jobs.
+#[derive(Clone)]
 pub struct DispatchContext {
     pub db: sqlx::SqlitePool,
     pub event_hub: EventHub,
@@ -487,6 +490,7 @@ pub async fn dispatch_generation(
     let ctx_pool = ctx.comfy_pool.clone();
     let ctx_http = ctx.http_client.clone();
     let ctx_config = ctx.config.clone();
+    let job_ctx = ctx.clone();
     let output_mode = meta
         .get("outputMode")
         .and_then(|v| v.as_str())
@@ -536,7 +540,7 @@ pub async fn dispatch_generation(
                     ctx_storage.clone(),
                     ctx_db.clone(),
                 );
-                run_replicate_job(&proxy, &gen_id_clone, &injected, &meta, &input).await
+                run_replicate_job(&proxy, &gen_id_clone, None, &injected, &meta, &input).await
             }
             Engine::Fal => {
                 let proxy = FalProxy::new(
@@ -545,7 +549,7 @@ pub async fn dispatch_generation(
                     ctx_storage.clone(),
                     ctx_db.clone(),
                 );
-                run_fal_job(&proxy, &gen_id_clone, &injected, &meta, &input).await
+                run_fal_job(&proxy, &gen_id_clone, None, &injected, &meta, &input).await
             }
             Engine::Kie => {
                 let proxy = KieProxy::new(
@@ -554,99 +558,299 @@ pub async fn dispatch_generation(
                     ctx_storage.clone(),
                     ctx_db.clone(),
                 );
-                run_kie_job(&proxy, &gen_id_clone, &injected, &meta).await
+                run_kie_job(&proxy, &gen_id_clone, None, &injected, &meta).await
             }
         };
 
-        match result {
-            Ok(assets) if assets.is_empty() => {
-                let error_msg = "No images were generated".to_string();
-                let failed = generation_store::finish_job(
-                    &ctx_db,
-                    &gen_id_clone,
-                    &job_id_clone,
-                    "failed",
-                    Some(&error_msg),
-                )
-                .await;
-                if failed.unwrap_or(false) {
-                    ctx_eh.emit_generation_event(&GenerationEvent {
-                        generation_id: gen_id_clone,
-                        status: "failed".into(),
-                        error: Some(error_msg.clone()),
-                        assets: None,
-                    });
-                }
-                Err(error_msg)
-            }
-            Ok(assets) => {
-                // Store assets in DB
-                generation_store::upsert_assets(&ctx_db, &gen_id_clone, &assets)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                // Spend bookkeeping is best-effort: it must never fail a
-                // generation that actually produced output.
-                let elapsed_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
-                if let Err(error) =
-                    library_store::record_duration(&ctx_db, &gen_id_clone, elapsed_ms).await
-                {
-                    log::warn!("Could not record duration for {gen_id_clone}: {error}");
-                }
-                if let Err(error) = library_store::apply_estimate_if_missing(
-                    &ctx_db,
-                    &gen_id_clone,
-                    &cost_model_key,
-                    1,
-                )
-                .await
-                {
-                    log::warn!("Could not estimate cost for {gen_id_clone}: {error}");
-                }
-                let completed = generation_store::finish_job(
-                    &ctx_db,
-                    &gen_id_clone,
-                    &job_id_clone,
-                    "succeeded",
-                    None,
-                )
-                .await
-                .map_err(|e| e.to_string())?;
-                if completed {
-                    ctx_eh.emit_generation_event(&GenerationEvent {
-                        generation_id: gen_id_clone,
-                        status: "succeeded".into(),
-                        error: None,
-                        assets: Some(assets),
-                    });
-                }
-                Ok(())
-            }
-            Err(e) => {
-                let error_msg = e.to_string();
-                let failed = generation_store::finish_job(
-                    &ctx_db,
-                    &gen_id_clone,
-                    &job_id_clone,
-                    "failed",
-                    Some(error_msg.as_str()),
-                )
-                .await;
-                if failed.unwrap_or(false) {
-                    ctx_eh.emit_generation_event(&GenerationEvent {
-                        generation_id: gen_id_clone,
-                        status: "failed".into(),
-                        error: Some(error_msg.clone()),
-                        assets: None,
-                    });
-                }
-                Err(error_msg)
-            }
-        }
+        finish_generation(
+            &job_ctx,
+            &gen_id_clone,
+            &job_id_clone,
+            &cost_model_key,
+            Some(started),
+            result,
+        )
+        .await
     };
 
     ctx.generation_queue.enqueue(job_id.clone(), job).await;
 
     Ok(generation)
+}
+
+/// Store a run's outcome and tell the frontend about it.
+async fn finish_generation(
+    ctx: &DispatchContext,
+    generation_id: &str,
+    job_id: &str,
+    cost_model_key: &str,
+    started: Option<std::time::Instant>,
+    result: AppResult<Vec<crate::db::models::Asset>>,
+) -> Result<(), String> {
+    let result = result.and_then(|assets| {
+        if assets.is_empty() {
+            Err(AppError::ProviderError("No images were generated".into()))
+        } else {
+            Ok(assets)
+        }
+    });
+    let assets = match result {
+        Ok(assets) => assets,
+        Err(error) => {
+            let message = error.to_string();
+            let failed = generation_store::finish_job(
+                &ctx.db,
+                generation_id,
+                job_id,
+                "failed",
+                Some(&message),
+            )
+            .await;
+            if failed.unwrap_or(false) {
+                ctx.event_hub.emit_generation_event(&GenerationEvent {
+                    generation_id: generation_id.into(),
+                    status: "failed".into(),
+                    error: Some(message.clone()),
+                    assets: None,
+                });
+            }
+            return Err(message);
+        }
+    };
+
+    generation_store::upsert_assets(&ctx.db, generation_id, &assets)
+        .await
+        .map_err(|e| e.to_string())?;
+    // Spend bookkeeping is best-effort: it must never fail a
+    // generation that actually produced output.
+    if let Some(started) = started {
+        let elapsed_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+        if let Err(error) = library_store::record_duration(&ctx.db, generation_id, elapsed_ms).await
+        {
+            log::warn!("Could not record duration for {generation_id}: {error}");
+        }
+    }
+    if let Err(error) =
+        library_store::apply_estimate_if_missing(&ctx.db, generation_id, cost_model_key, 1).await
+    {
+        log::warn!("Could not estimate cost for {generation_id}: {error}");
+    }
+    let completed = generation_store::finish_job(&ctx.db, generation_id, job_id, "succeeded", None)
+        .await
+        .map_err(|e| e.to_string())?;
+    if completed {
+        ctx.event_hub.emit_generation_event(&GenerationEvent {
+            generation_id: generation_id.into(),
+            status: "succeeded".into(),
+            error: None,
+            assets: Some(assets),
+        });
+    }
+    Ok(())
+}
+
+// ── Picking up jobs a provider already accepted ──
+
+async fn remote_guard(ctx: &DispatchContext, job: RemoteJob) -> AppResult<RemoteJobGuard> {
+    let (http, config, storage, db) = (
+        ctx.http_client.clone(),
+        ctx.config.clone(),
+        ctx.storage.clone(),
+        ctx.db.clone(),
+    );
+    let remote = match job.provider {
+        RemoteProvider::Replicate => {
+            ReplicateProxy::new(http, config, storage, db)
+                .remote_context()
+                .await?
+        }
+        RemoteProvider::Fal => {
+            FalProxy::new(http, config, storage, db)
+                .remote_context()
+                .await?
+        }
+        RemoteProvider::Kie => {
+            KieProxy::new(http, config, storage, db)
+                .remote_context()
+                .await?
+        }
+    };
+    Ok(RemoteJobGuard::new(remote, job))
+}
+
+/// Stop whatever a provider is still running for a generation.
+pub async fn cancel_remote_jobs(ctx: &DispatchContext, generation_id: &str) -> AppResult<()> {
+    for job in remote_job_store::for_generation(&ctx.db, generation_id).await? {
+        match remote_guard(ctx, job.clone()).await {
+            // Dropping the guard cancels the job.
+            Ok(guard) => drop(guard),
+            // Without a key there is nobody to ask, but it can be forgotten.
+            Err(error) => {
+                log::warn!("Could not cancel a remote job of {generation_id}: {error}");
+                remote_job_store::delete(&ctx.db, &job).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Continue a failed or interrupted generation whose job the provider still
+/// has. Returns None when there is none and it has to run again from scratch.
+pub async fn retry_remote_jobs(
+    ctx: &DispatchContext,
+    generation: &Generation,
+) -> AppResult<Option<Generation>> {
+    let jobs = remote_job_store::for_generation(&ctx.db, &generation.id).await?;
+    if jobs.is_empty() {
+        return Ok(None);
+    }
+    // A job that refills a slot belongs to the generation it came from. Any
+    // other retry is a new entry, like one that starts over.
+    if jobs.iter().any(|job| job.slot.is_some()) {
+        return follow_remote_jobs(ctx, generation, jobs).await.map(Some);
+    }
+
+    let mut retry = generation.clone();
+    retry.id = new_id("gen");
+    retry.status = "queued".into();
+    retry.error = None;
+    retry.job_id = None;
+    retry.assets = vec![];
+    retry.created_at = now_iso();
+    retry.updated_at = retry.created_at.clone();
+    let inputs = generation_store::recipe_inputs(&ctx.db, &generation.id).await?;
+    generation_store::create_with_inputs(&ctx.db, &retry, inputs.as_deref()).await?;
+    library_store::set_lineage(
+        &ctx.db,
+        &retry.id,
+        retry.library.parent_generation_id.as_deref(),
+        retry.library.tool_id.as_deref(),
+    )
+    .await?;
+    let mut moved = Vec::with_capacity(jobs.len());
+    for mut job in jobs {
+        job.generation_id = retry.id.clone();
+        remote_job_store::save(&ctx.db, &job).await?;
+        moved.push(job);
+    }
+    follow_remote_jobs(ctx, &retry, moved).await.map(Some)
+}
+
+/// Queue the wait for jobs that are already running at a provider.
+async fn follow_remote_jobs(
+    ctx: &DispatchContext,
+    generation: &Generation,
+    jobs: Vec<RemoteJob>,
+) -> AppResult<Generation> {
+    let id = generation.id.clone();
+    let job_id = new_id("job");
+    generation_store::update_status(&ctx.db, &id, "queued", Some(Some(&job_id)), Some(None))
+        .await?;
+
+    let cost_model_key = library_store::model_key(generation);
+    let job_ctx = ctx.clone();
+    let (run_id, run_job_id) = (id.clone(), job_id.clone());
+    // Owned by the queued work, so cancelling before its turn cancels them too.
+    let mut guards = Vec::with_capacity(jobs.len());
+    let mut setup_error = None;
+    for job in jobs {
+        match remote_guard(ctx, job).await {
+            Ok(guard) => guards.push(guard),
+            Err(error) => setup_error = Some(error),
+        }
+    }
+    ctx.generation_queue
+        .enqueue(job_id, async move {
+            let guards = guards;
+            let running = generation_store::mark_job_running(&job_ctx.db, &run_id, &run_job_id)
+                .await
+                .map_err(|error| error.to_string())?;
+            if !running {
+                return Ok(());
+            }
+            job_ctx.event_hub.emit_generation_event(&GenerationEvent {
+                generation_id: run_id.clone(),
+                status: "running".into(),
+                error: None,
+                assets: None,
+            });
+            let mut assets = Vec::new();
+            let mut failure = setup_error;
+            for guard in guards {
+                match guard.collect().await {
+                    Ok(asset) => {
+                        // Keep each result even if a later one fails.
+                        if let Err(error) =
+                            generation_store::upsert_asset(&job_ctx.db, &run_id, &asset).await
+                        {
+                            failure.get_or_insert(error);
+                        } else {
+                            assets.push(asset);
+                        }
+                    }
+                    Err(error) => {
+                        failure.get_or_insert(error);
+                    }
+                }
+            }
+            let result = failure.map_or(Ok(assets), Err);
+            finish_generation(
+                &job_ctx,
+                &run_id,
+                &run_job_id,
+                &cost_model_key,
+                None,
+                result,
+            )
+            .await
+        })
+        .await;
+
+    generation_store::get(&ctx.db, &id)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("Generation not found: {id}")))
+}
+
+/// After a restart, keep waiting for jobs that providers were still running.
+/// This never submits anything, so it cannot cost money.
+pub async fn resume_unfinished(ctx: &DispatchContext) -> AppResult<()> {
+    for (id, status) in remote_job_store::unfinished_generations(&ctx.db).await? {
+        let result = async {
+            if status == "cancel_requested" {
+                cancel_remote_jobs(ctx, &id).await?;
+                return generation_store::update_status(
+                    &ctx.db,
+                    &id,
+                    "cancelled",
+                    None,
+                    Some(None),
+                )
+                .await;
+            }
+            let Some(generation) = generation_store::get(&ctx.db, &id).await? else {
+                return Ok(());
+            };
+            let jobs = remote_job_store::for_generation(&ctx.db, &id).await?;
+            follow_remote_jobs(ctx, &generation, jobs).await?;
+            log::info!("Waiting again for generation {id}");
+            Ok(())
+        }
+        .await;
+        if let Err(error) = result {
+            log::warn!("Could not resume generation {id}: {error}");
+            generation_store::update_status(
+                &ctx.db,
+                &id,
+                "interrupted",
+                None,
+                Some(Some(
+                    "The app closed before this operation finished. Retry it when ready.",
+                )),
+            )
+            .await?;
+        }
+    }
+    Ok(())
 }
 
 // ── Engine-specific job runners ──
@@ -884,6 +1088,7 @@ fn cloud_input<'a>(
 async fn run_replicate_job(
     proxy: &ReplicateProxy,
     generation_id: &str,
+    slot: Option<AssetSlot>,
     workflow: &serde_json::Value,
     meta: &serde_json::Value,
     request: &CreateGenerationInput,
@@ -901,11 +1106,10 @@ async fn run_replicate_job(
         .generate_and_save(
             generation_id,
             output_asset_type(meta),
-            None,
+            slot,
             &input,
             replicate_model,
             &file_input_keys,
-            None,
         )
         .await?;
 
@@ -915,6 +1119,7 @@ async fn run_replicate_job(
 async fn run_fal_job(
     proxy: &FalProxy,
     generation_id: &str,
+    slot: Option<AssetSlot>,
     workflow: &serde_json::Value,
     meta: &serde_json::Value,
     request: &CreateGenerationInput,
@@ -931,12 +1136,11 @@ async fn run_fal_job(
         .generate_and_save(
             generation_id,
             output_asset_type(meta),
-            None,
+            slot,
             &input,
             endpoint,
             &file_input_keys,
             output_path,
-            None,
         )
         .await?;
 
@@ -946,6 +1150,7 @@ async fn run_fal_job(
 async fn run_kie_job(
     proxy: &KieProxy,
     generation_id: &str,
+    slot: Option<AssetSlot>,
     workflow: &serde_json::Value,
     meta: &serde_json::Value,
 ) -> AppResult<Vec<crate::db::models::Asset>> {
@@ -963,7 +1168,7 @@ async fn run_kie_job(
         .unwrap_or_else(|| serde_json::json!({}));
 
     let asset = proxy
-        .generate_and_save(generation_id, "image", None, &input, endpoint, None)
+        .generate_and_save(generation_id, "image", slot, &input, endpoint)
         .await?;
 
     Ok(vec![asset])
@@ -1057,6 +1262,10 @@ pub async fn dispatch_regenerate(
     let effective_seed = seed.unwrap_or(gen.seed);
     let item_idx = item_index.unwrap_or(0);
     let at = asset_type.unwrap_or("square");
+    let slot = Some(AssetSlot {
+        asset_type: at.to_string(),
+        item_index,
+    });
 
     let same_workflow = regen_workflow_id == gen.workflow_used;
     let mut input = restore_input(&ctx.db, &ctx.storage, gen).await?;
@@ -1104,7 +1313,7 @@ pub async fn dispatch_regenerate(
                 ctx.storage.clone(),
                 ctx.db.clone(),
             );
-            run_replicate_job(&proxy, generation_id, &injected, &regen_meta, &input).await?
+            run_replicate_job(&proxy, generation_id, slot, &injected, &regen_meta, &input).await?
         }
         Engine::Fal => {
             let proxy = FalProxy::new(
@@ -1113,7 +1322,7 @@ pub async fn dispatch_regenerate(
                 ctx.storage.clone(),
                 ctx.db.clone(),
             );
-            run_fal_job(&proxy, generation_id, &injected, &regen_meta, &input).await?
+            run_fal_job(&proxy, generation_id, slot, &injected, &regen_meta, &input).await?
         }
         Engine::OpenRouter => {
             let proxy = OpenRouterProxy::new(
@@ -1131,7 +1340,7 @@ pub async fn dispatch_regenerate(
                 ctx.storage.clone(),
                 ctx.db.clone(),
             );
-            run_kie_job(&proxy, generation_id, &injected, &regen_meta).await?
+            run_kie_job(&proxy, generation_id, slot, &injected, &regen_meta).await?
         }
     };
 
@@ -1731,10 +1940,9 @@ mod payload_tests {
         let workflow = prepare_comfy_workflow(&proxy, &template, &mut params)
             .await
             .unwrap();
-        assert_eq!(
-            proxy.submit_prompt(&workflow, "fixture").await.unwrap(),
-            "accepted"
-        );
+        let accepted = proxy.submit_prompt(&workflow, "fixture").await.unwrap();
+        assert_eq!(accepted.prompt_id, "accepted");
+        accepted.disarm();
         worker.await.unwrap();
     }
 }

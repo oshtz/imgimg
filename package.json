@@ -1,7 +1,7 @@
 {
   "name": "imgimg",
   "private": true,
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Local AI image generation tool with ComfyUI workflows, prompt enhancement, gallery, and canvas",
   "license": "MIT",
   "author": "oshtz",
@@ -14,6 +14,7 @@
   "scripts": {
     "dev": "npm --prefix web run dev",
     "build": "npm --prefix web run build",
+    "lint": "npm --prefix web run lint",
     "check:versions": "node scripts/check-versions.mjs",
     "test": "npm --prefix web run test",
     "test:coverage": "npm --prefix web run test:coverage",

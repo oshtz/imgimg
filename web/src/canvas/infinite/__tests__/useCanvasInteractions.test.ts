@@ -767,7 +767,7 @@ describe("useCanvasInteractions", () => {
       const viewportRef = { current: state.viewport } as any;
       const stage = makeMockStage();
       const stageRef = { current: stage } as any;
-      let dispatch = vi.fn();
+      const dispatch = vi.fn();
       const screenToWorld = vi.fn((sx: number, sy: number) => ({ x: sx, y: sy }));
 
       vi.stubGlobal("crypto", { randomUUID: () => "test-uuid" });

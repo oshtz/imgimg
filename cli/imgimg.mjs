@@ -5,7 +5,7 @@
 import { readFileSync, realpathSync } from "node:fs";
 import http from "node:http";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const APP_ID = "com.imgimg.desktop";
@@ -146,6 +146,7 @@ export function planCommand({ command, positional, options }) {
 
 /** Where the app keeps its connection file on this platform. */
 export function settingsPath(platform = process.platform, env = process.env, home = homedir()) {
+  const { join } = platform === "win32" ? win32 : posix;
   if (platform === "darwin") return join(home, "Library", "Application Support", APP_ID, "mcp.json");
   if (platform === "win32") return join(env.APPDATA || join(home, "AppData", "Roaming"), APP_ID, "mcp.json");
   return join(env.XDG_DATA_HOME || join(home, ".local", "share"), APP_ID, "mcp.json");

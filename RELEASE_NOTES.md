@@ -1,23 +1,25 @@
-# imgimg v0.4.0
+# imgimg v0.5.0
 
-You can now compare models, continue an edit thread and save a sequence of generations as a reusable workflow without leaving the canvas.
+Cloud jobs you have paid for now survive a restart or a dropped connection, and you can back up your whole library to one file.
 
-## Generate and compare
+## Paid jobs
 
-- Type `!` to insert a saved prompt. Paste or attach reference images and reorder them to choose which image anchors the edit.
-- Open the sliders to adjust the seed, dimensions, LoRA and other settings supported by the selected model. The prompt bar estimates the run total when every model has a saved price.
-- Use **Enhance prompt** to rewrite a draft with your configured provider. You can undo the rewrite. The provider may charge for enhancement.
-- Compare up to six image models side by side. **Library → Comparisons** brings finished results back onto the board without running them again.
-- Start an **Iterate** thread to use each new image as the next reference on compatible models. Resume earlier threads from **Library → Threads**.
+- Quit or lose your connection while a Replicate, FAL or Kie job is running, and imgimg picks the same job up again when you reopen it.
+- **Retry** rejoins a job that imgimg lost contact with, at no extra charge. If the provider reports that the job failed, **Retry** starts a new paid run.
+- **Cancel** now stops the job at Replicate, FAL and ComfyUI. Kie jobs can't be stopped once submitted, so Kie may still charge for them.
 
-## History and reusable workflows
+## Backup and restore
 
-- Open **History** on a result to trace its sources, rerun the original recipe or branch with a different prompt or seed.
-- Choose **Save as workflow** to keep a sequence of edits. Add placeholders such as `[SUBJECT]` and fill them in once for the whole sequence under **Library → Workflows**.
-- Queued jobs survive board changes. After an interruption, choose **Retry** on the failed cell. Restarting the app never automatically resubmits paid work.
+- **Settings → Backup** saves your generations, media, boards, prompts and workflows to one ZIP file. API keys and interface preferences are not included.
+- Restoring a backup restarts the app. Your current library is moved to a separate folder and is never deleted.
+
+## Fixes
+
+- Arrows drawn between items on a board are saved with the board.
+- Clearing a board, deleting an enhancer preset and discarding workflow edits now wait for you to confirm.
 
 ## Upgrading
 
-- First launch upgrades the local database to schema v6. The app backs up populated databases before migration. Saved workflows keep their own copies of reference inputs, even if you delete the original history. Delete the saved workflow to remove those copies.
-- Generate, Compare and Iterate remain available under **More views**.
+- First launch upgrades the local database to schema v7. The app backs up populated databases before migration.
+- The separate Compare and Iterate views are gone, because the canvas does both. Your threads and comparisons are in the **Library**, and models pinned in Iterate move to the canvas prompt bar. Gallery, Audio Desk and Prompts remain under **More views**. Click the logo to open Generate.
 - On Apple Silicon, download the signed and notarized DMG. On Windows x64, download the unsigned `imgimg-Portable.exe`. Verify downloads against `SHA256SUMS.txt`.

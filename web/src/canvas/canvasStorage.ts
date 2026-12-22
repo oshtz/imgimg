@@ -135,6 +135,7 @@ export async function putCanvasLocalState(id: string, state: unknown): Promise<v
       pinnedWorkflowIds: s.pinnedWorkflowIds ?? [],
       selectedProviderModelId: s.selectedProviderModelId ?? null,
       activeEngine: s.activeEngine ?? null,
+      connectors: s.connectors ?? [],
     });
     return;
   }

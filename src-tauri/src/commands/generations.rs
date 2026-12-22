@@ -54,6 +54,8 @@ pub async fn delete_generation(state: State<'_, AppState>, id: String) -> AppRes
             }
         }
     }
+    // One that timed out has no queued job but may still be running remotely.
+    generation_dispatch::cancel_remote_jobs(&DispatchContext::from_state(&state), &id).await?;
     generation_store::delete(&state.db, &id).await?;
     if let Err(error) = state.storage.delete_generation_assets(&id).await {
         log::warn!("Generation {id} was deleted but asset cleanup failed: {error}");
@@ -134,6 +136,11 @@ pub async fn retry_generation(state: State<'_, AppState>, id: String) -> AppResu
         )));
     }
 
+    // Collect a job that was already paid for before starting a new one.
+    let ctx = DispatchContext::from_state(&state);
+    if let Some(resumed) = generation_dispatch::retry_remote_jobs(&ctx, &generation).await? {
+        return Ok(resumed);
+    }
     let input = generation_dispatch::restore_input(&state.db, &state.storage, generation).await?;
     create_generation(state, input).await
 }

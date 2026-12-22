@@ -1,6 +1,7 @@
 pub mod admin;
 pub mod app_info;
 pub mod asset_types;
+pub mod backup;
 pub mod canvas;
 pub mod compare;
 pub mod enhancer_presets;

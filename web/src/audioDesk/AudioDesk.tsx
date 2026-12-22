@@ -440,7 +440,6 @@ function AudioPlayer(props: {
         </div>
       </div>
 
-      {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
       <audio
         ref={audioRef}
         className="hidden"

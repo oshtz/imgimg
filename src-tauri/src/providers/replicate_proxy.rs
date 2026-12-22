@@ -1,4 +1,4 @@
-//! Replicate API proxy — prediction creation, polling, and asset storage.
+//! Replicate API proxy — prediction creation and file uploads.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,9 +8,8 @@ use sqlx::SqlitePool;
 use crate::config::AppConfig;
 use crate::db::models::Asset;
 use crate::error::{AppError, AppResult};
-use crate::providers::common::{
-    bearer_headers, download_asset, download_bytes, extension_from_content_type, timestamp_suffix,
-};
+use crate::providers::common::{bearer_headers, download_bytes, extension_from_content_type};
+use crate::providers::remote_job::{self, AssetSlot, RemoteContext, RemoteJob, RemoteProvider};
 use crate::services::storage::LocalStorage;
 
 const REPLICATE_BASE: &str = "https://api.replicate.com/v1";
@@ -143,14 +142,28 @@ impl ReplicateProxy {
         Ok(value.to_string())
     }
 
-    /// Create a prediction and poll until completion.
-    pub async fn run_prediction(
+    /// Follow a prediction, now or after a restart.
+    pub async fn remote_context(&self) -> AppResult<RemoteContext> {
+        Ok(RemoteContext::new(
+            self.http_client.clone(),
+            self.storage.clone(),
+            self.db.clone(),
+            bearer_headers(&self.get_api_token().await?)?,
+            self.config.replicate_timeout_ms,
+            self.config.replicate_poll_interval_ms,
+        ))
+    }
+
+    /// Run a prediction, download the result, and store it as an asset.
+    pub async fn generate_and_save(
         &self,
+        generation_id: &str,
+        asset_type: &str,
+        slot: Option<AssetSlot>,
         input: &serde_json::Value,
         model: &str,
         file_input_keys: &[&str],
-        preferred: &[&str],
-    ) -> AppResult<(String, String)> {
+    ) -> AppResult<Asset> {
         let token = self.get_api_token().await?;
 
         // Resolve file inputs
@@ -172,162 +185,43 @@ impl ReplicateProxy {
             }
         }
 
-        // Create prediction
-        let url = format!("{}/models/{}/predictions", REPLICATE_BASE, model);
-        let body = serde_json::json!({ "input": resolved_input });
-
-        let resp = self
+        let request = self
             .http_client
-            .post(&url)
+            .post(format!("{REPLICATE_BASE}/models/{model}/predictions"))
             .headers(bearer_headers(&token)?)
-            .json(&body)
-            .timeout(Duration::from_secs(30))
-            .send()
-            .await?;
+            .json(&serde_json::json!({ "input": resolved_input }))
+            .timeout(Duration::from_secs(30));
+        let generation_id = generation_id.to_string();
+        let asset_type = asset_type.to_string();
 
-        if !resp.status().is_success() {
-            let body_text = resp.text().await.unwrap_or_default();
-            return Err(AppError::ProviderError(format!(
-                "Replicate prediction creation failed: {body_text}"
-            )));
-        }
-
-        let prediction: serde_json::Value = resp.json().await?;
-        let prediction_id = prediction["id"]
-            .as_str()
-            .ok_or_else(|| AppError::ProviderError("No id in prediction response".into()))?
-            .to_string();
-
-        // Poll prediction
-        let result = self.poll_prediction(&prediction_id, &token).await?;
-
-        // Extract output URL
-        // One URL, a list of them, or an object of named files (3D models
-        // come with preview videos): keep the kind the workflow makes.
-        let output_url = crate::providers::common::pick_output_url(&result["output"], preferred)
-            .ok_or_else(|| AppError::ProviderError("No output URL in prediction result".into()))?;
-
-        let ext = crate::providers::common::url_extension(&output_url).unwrap_or_default();
-        let content_type = crate::providers::common::infer_content_type(&ext).to_string();
-
-        Ok((output_url, content_type))
-    }
-
-    /// Poll a prediction until it reaches a terminal state.
-    async fn poll_prediction(
-        &self,
-        prediction_id: &str,
-        token: &str,
-    ) -> AppResult<serde_json::Value> {
-        let url = format!("{}/predictions/{}", REPLICATE_BASE, prediction_id);
-        poll_prediction_url(
-            &self.http_client,
-            &url,
-            prediction_id,
-            token,
-            self.config.replicate_timeout_ms,
-            self.config.replicate_poll_interval_ms,
-        )
-        .await
-    }
-
-    /// Run prediction, download result, and store as an asset.
-    pub async fn generate_and_save(
-        &self,
-        generation_id: &str,
-        asset_type: &str,
-        item_index: Option<i64>,
-        input: &serde_json::Value,
-        model: &str,
-        file_input_keys: &[&str],
-        filename_prefix: Option<&str>,
-    ) -> AppResult<Asset> {
-        let preferred = crate::providers::common::preferred_output_extensions(asset_type);
-        let (output_url, _content_type) = self
-            .run_prediction(input, model, file_input_keys, preferred)
-            .await?;
-
-        if output_url.is_empty() {
-            return Err(AppError::ProviderError(
-                "No output URL from Replicate".into(),
-            ));
-        }
-
-        let ext = crate::providers::common::output_extension(&output_url, asset_type);
-        let filename = format!(
-            "{}_{}.{}",
-            filename_prefix.unwrap_or("image"),
-            timestamp_suffix(),
-            ext
-        );
-
-        download_asset(
-            &self.http_client,
-            &self.storage,
-            &output_url,
-            None,
-            60_000,
-            generation_id,
-            asset_type,
-            item_index,
-            &filename,
-        )
-        .await
-    }
-}
-
-async fn poll_prediction_url(
-    http_client: &reqwest::Client,
-    url: &str,
-    prediction_id: &str,
-    token: &str,
-    timeout_ms: u64,
-    interval_ms: u64,
-) -> AppResult<serde_json::Value> {
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
-
-    loop {
-        let response = http_client
-            .get(url)
-            .headers(bearer_headers(token)?)
-            .timeout(Duration::from_secs(10))
-            .send()
-            .await;
-
-        match response {
-            Ok(resp) if resp.status().is_success() => {
-                let data: serde_json::Value = resp.json().await?;
-                let status = data["status"].as_str().unwrap_or("");
-
-                match status {
-                    "succeeded" => return Ok(data),
-                    "failed" | "canceled" => {
-                        let error = data["error"]
-                            .as_str()
-                            .unwrap_or("Unknown error")
-                            .to_string();
-                        return Err(AppError::ProviderError(format!(
-                            "Replicate prediction {status}: {error}"
-                        )));
-                    }
-                    _ => {} // processing, starting, etc.
-                }
+        remote_job::submit(self.remote_context().await?, async move {
+            let resp = request.send().await?;
+            if !resp.status().is_success() {
+                let body_text = resp.text().await.unwrap_or_default();
+                return Err(AppError::ProviderError(format!(
+                    "Replicate prediction creation failed: {body_text}"
+                )));
             }
-            Ok(_) => {}
-            Err(err) => {
-                if tokio::time::Instant::now() >= deadline {
-                    return Err(AppError::Http(err));
-                }
-            }
-        }
-
-        if tokio::time::Instant::now() >= deadline {
-            return Err(AppError::Timeout(format!(
-                "Replicate prediction timed out: {prediction_id}"
-            )));
-        }
-
-        tokio::time::sleep(Duration::from_millis(interval_ms)).await;
+            let prediction: serde_json::Value = resp.json().await?;
+            let id = prediction["id"]
+                .as_str()
+                .ok_or_else(|| AppError::ProviderError("No id in prediction response".into()))?;
+            let status_url = format!("{REPLICATE_BASE}/predictions/{id}");
+            Ok(RemoteJob {
+                provider: RemoteProvider::Replicate,
+                remote_id: id.to_string(),
+                generation_id,
+                cancel_url: Some(format!("{status_url}/cancel")),
+                status_url,
+                result_url: None,
+                output_path: None,
+                asset_type,
+                slot,
+            })
+        })
+        .await?
+        .collect()
+        .await
     }
 }
 
@@ -339,51 +233,4 @@ fn is_local_url(url: &str) -> bool {
         || lower.contains("10.")
         || lower.contains("[::1]")
         || lower.contains("host.docker.internal")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
-
-    #[tokio::test]
-    async fn poll_prediction_retries_transient_request_errors() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let url = format!("http://{addr}/predictions/test-prediction");
-
-        tokio::spawn(async move {
-            // First poll: accept and close without responding, simulating a
-            // transient send/request failure after Replicate has accepted a job.
-            let (mut dropped_stream, _) = listener.accept().await.unwrap();
-            let mut buf = [0_u8; 1024];
-            let _ = dropped_stream.read(&mut buf).await;
-            drop(dropped_stream);
-
-            // Second poll: return a successful terminal prediction response.
-            let (mut ok_stream, _) = listener.accept().await.unwrap();
-            let _ = ok_stream.read(&mut buf).await;
-            let body = r#"{"status":"succeeded","output":"https://example.com/image.png"}"#;
-            let response = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            ok_stream.write_all(response.as_bytes()).await.unwrap();
-        });
-
-        let data = poll_prediction_url(
-            &reqwest::Client::new(),
-            &url,
-            "test-prediction",
-            "r8_test",
-            1_000,
-            1,
-        )
-        .await
-        .unwrap();
-
-        assert_eq!(data["status"], "succeeded");
-    }
 }

@@ -5,7 +5,7 @@
  */
 
 import * as tauri from "./tauri-api";
-import type { ApiBaseUrl, WorkflowsResponse, WorkflowSummary, WorkflowOrganization, WorkflowFolder, WorkflowOrderItem, ModelsResponse, AdminSettingsSummary } from "./api";
+import type { ApiBaseUrl, WorkflowsResponse, WorkflowSummary, WorkflowFolder, WorkflowOrderItem, ModelsResponse, AdminSettingsSummary } from "./api";
 import type { Asset, CurrentUser, Generation, Model } from "./types";
 
 // ──────────── Helpers ────────────
@@ -774,10 +774,6 @@ export type {
   CompareModel,
   CompareGroup,
 } from "./api";
-
-export async function getCompareModels(_apiBaseUrl: ApiBaseUrl) {
-  return tauri.getCompareModels();
-}
 
 export async function getCompareGroups(_apiBaseUrl: ApiBaseUrl) {
   return tauri.getCompareGroups();

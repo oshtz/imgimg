@@ -1,5 +1,5 @@
 import { memo, useRef, useEffect, useCallback } from "react";
-import { Group, Path, Rect, Text } from "react-konva";
+import { Group, Path, Rect } from "react-konva";
 import { KonvaLockIcon } from "./KonvaLockIcon";
 import type Konva from "konva";
 import type { CanvasNode, CanvasEditMode } from "./types";

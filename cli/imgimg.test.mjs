@@ -67,7 +67,7 @@ test("finds the connection file on each platform", () => {
   assert.equal(settingsPath("darwin", {}, "/Users/a"), "/Users/a/Library/Application Support/com.imgimg.desktop/mcp.json");
   assert.equal(settingsPath("linux", {}, "/home/a"), "/home/a/.local/share/com.imgimg.desktop/mcp.json");
   assert.equal(settingsPath("linux", { XDG_DATA_HOME: "/x" }, "/home/a"), "/x/com.imgimg.desktop/mcp.json");
-  assert.match(settingsPath("win32", { APPDATA: "C:/Roaming" }, "C:/Users/a"), /Roaming.com\.imgimg\.desktop.mcp\.json$/);
+  assert.equal(settingsPath("win32", { APPDATA: "C:\\Roaming" }, "C:\\Users\\a"), "C:\\Roaming\\com.imgimg.desktop\\mcp.json");
 });
 
 test("only ever talks to this machine", () => {

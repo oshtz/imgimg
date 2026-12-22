@@ -89,7 +89,6 @@ import {
   openStorageFolder,
   openExternalUrl,
   getAppInfo,
-  getCompareModels,
   getCompareGroups,
 } from "../tauri-api";
 
@@ -850,14 +849,6 @@ describe("App metadata", () => {
 // ──────────── Compare ────────────
 
 describe("Compare", () => {
-  it("getCompareModels calls get_compare_models", async () => {
-    const data = { models: [], providerStatus: {} };
-    mockInvoke.mockResolvedValue(data);
-    const result = await getCompareModels();
-    expect(mockInvoke).toHaveBeenCalledWith("get_compare_models");
-    expect(result).toEqual(data);
-  });
-
   it("getCompareGroups calls get_compare_groups", async () => {
     const data = { groups: [] };
     mockInvoke.mockResolvedValue(data);

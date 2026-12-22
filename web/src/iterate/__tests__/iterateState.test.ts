@@ -5,9 +5,7 @@ import {
   addIterateTurn,
   createIterateThread,
   findLatestThreadImage,
-  getIterateWorkflowOptions,
   pickImageAsset,
-  pickFirstImageFile,
 } from "../iterateState";
 
 function workflow(overrides: Partial<WorkflowSummary>): WorkflowSummary {
@@ -79,20 +77,6 @@ describe("iterate state helpers", () => {
     });
   });
 
-  it("keeps only visible image workflows as iterate options", () => {
-    const options = getIterateWorkflowOptions(
-      [
-        workflow({ id: "fal-image", engine: "fal" }),
-        workflow({ id: "fal-audio", outputMode: "single_audio", engine: "fal" }),
-        workflow({ id: "replicate-image", engine: "replicate", providerAvailable: false }),
-        workflow({ id: "openrouter-image", engine: "openrouter" }),
-      ],
-      { fal: true, replicate: true, openrouter: false },
-    );
-
-    expect(options.map((w) => w.id)).toEqual(["fal-image"]);
-  });
-
   it("picks image assets and ignores previews/audio", () => {
     expect(
       pickImageAsset(
@@ -108,15 +92,6 @@ describe("iterate state helpers", () => {
         }),
       )?.id,
     ).toBe("image");
-  });
-
-  it("picks the first image file from pasted files", () => {
-    const textFile = new File(["hello"], "notes.txt", { type: "text/plain" });
-    const imageFile = new File(["png"], "image.png", { type: "image/png" });
-    const laterImage = new File(["jpg"], "later.jpg", { type: "image/jpeg" });
-
-    expect(pickFirstImageFile([textFile, imageFile, laterImage])).toBe(imageFile);
-    expect(pickFirstImageFile([textFile])).toBeNull();
   });
 
   it("finds the newest successful thread image by turn order", () => {

@@ -34,17 +34,15 @@ import {
   TbPlus,
   TbPencil,
   TbTrash,
-  TbGripVertical,
   TbLayoutBoard,
   TbLayoutGrid,
   TbLayoutSidebarLeftCollapse,
   TbLayoutSidebarLeftExpand,
   TbX,
-  TbColumns,
   TbBookmark,
   TbHeadphones,
-  TbMessageCircle,
 } from "react-icons/tb";
+import type { AppView } from "../lib/appView";
 import type { CanvasMeta } from "../canvas/canvasStorage";
 import type { WorkflowId } from "../workflows";
 import type { WorkflowOrganization, WorkflowOrderItem, WorkflowFolder } from "../api";
@@ -808,13 +806,11 @@ export function Sidebar(props: {
   workflow: WorkflowId;
   onWorkflowChange: (next: WorkflowId) => void;
   workflows: SidebarWorkflow[];
-  activeView?: "generate" | "gallery" | "canvas" | "compare" | "prompts" | "audio" | "iterate";
+  activeView?: AppView;
   onSettingsOpen?: () => void;
   onGalleryOpen?: () => void;
   onPromptsOpen?: () => void;
-  onCompareOpen?: () => void;
   onAudioOpen?: () => void;
-  onIterateOpen?: () => void;
   onLogoClick?: () => void;
   pinnedWorkflowIds?: string[];
   onTogglePin?: (workflowId: string) => void;
@@ -840,9 +836,7 @@ export function Sidebar(props: {
 }) {
   const galleryActive = props.activeView === "gallery";
   const promptsActive = props.activeView === "prompts";
-  const compareActive = props.activeView === "compare";
   const audioActive = props.activeView === "audio";
-  const iterateActive = props.activeView === "iterate";
   const canvasActive = props.activeView === "canvas";
   // The single-purpose views are kept out of the way; the canvas does their jobs.
   const [moreOpen, setMoreOpen] = useState(() => {
@@ -864,7 +858,7 @@ export function Sidebar(props: {
   // A workflow's own page is open: keep the list visible so it shows where you are.
   const workflowViewActive = props.activeView === "generate" && Boolean(props.workflow);
   const showWorkflows = workflowsOpen || workflowViewActive;
-  const moreViewActive = galleryActive || promptsActive || compareActive || audioActive || iterateActive;
+  const moreViewActive = galleryActive || promptsActive || audioActive;
   const showMoreViews = moreOpen || moreViewActive;
   const [renamingCanvasId, setRenamingCanvasId] = useState<string | null>(null);
   const [canvasToDelete, setCanvasToDelete] = useState<CanvasMeta | null>(null);
@@ -978,22 +972,6 @@ export function Sidebar(props: {
               <TbHeadphones className="h-4 w-4" />
             </button>
           )}
-          {props.onIterateOpen && (
-            <button
-              type="button"
-              onClick={props.onIterateOpen}
-              className={cn(
-                "rounded p-1.5 transition-colors",
-                iterateActive
-                  ? "bg-zinc-100 text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
-                  : "text-zinc-400 hover:text-zinc-600 dark:text-zinc-500 dark:hover:text-zinc-300"
-              )}
-              title="Iterate"
-              aria-label="Iterate"
-            >
-              <TbMessageCircle className="h-4 w-4" />
-            </button>
-          )}
           {props.onPromptsOpen && (
             <button
               type="button"
@@ -1008,22 +986,6 @@ export function Sidebar(props: {
               aria-label="Prompts"
             >
               <TbBookmark className="h-4 w-4" />
-            </button>
-          )}
-          {props.onCompareOpen && (
-            <button
-              type="button"
-              onClick={props.onCompareOpen}
-              className={cn(
-                "rounded p-1.5 transition-colors",
-                compareActive
-                  ? "bg-zinc-100 text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
-                  : "text-zinc-400 hover:text-zinc-600 dark:text-zinc-500 dark:hover:text-zinc-300"
-              )}
-              title="Compare"
-              aria-label="Compare"
-            >
-              <TbColumns className="h-4 w-4" />
             </button>
           )}
           <button
@@ -1253,21 +1215,6 @@ export function Sidebar(props: {
                 Audio Desk
               </button>
             )}
-            {props.onIterateOpen && (
-              <button
-                type="button"
-                onClick={props.onIterateOpen}
-                className={cn(
-                  "flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm transition-colors",
-                  iterateActive
-                    ? "bg-zinc-100 text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
-                    : "text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-900/50 dark:hover:text-zinc-100"
-                )}
-              >
-                <TbMessageCircle className="h-4 w-4" />
-                Iterate
-              </button>
-            )}
             {props.onPromptsOpen && (
               <button
                 type="button"
@@ -1281,21 +1228,6 @@ export function Sidebar(props: {
               >
                 <TbBookmark className="h-4 w-4" />
                 Prompts
-              </button>
-            )}
-            {props.onCompareOpen && (
-              <button
-                type="button"
-                onClick={props.onCompareOpen}
-                className={cn(
-                  "flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm transition-colors",
-                  compareActive
-                    ? "bg-zinc-100 text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
-                    : "text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-900/50 dark:hover:text-zinc-100"
-                )}
-              >
-                <TbColumns className="h-4 w-4" />
-                Compare
               </button>
             )}
           </div>

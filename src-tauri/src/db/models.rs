@@ -207,6 +207,7 @@ pub struct CanvasState {
     pub pinned_workflow_ids: serde_json::Value,
     pub selected_provider_model_id: Option<String>,
     pub active_engine: Option<String>,
+    pub connectors: serde_json::Value,
     pub updated_at: String,
     pub updated_by_email: Option<String>,
 }

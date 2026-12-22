@@ -1,5 +1,5 @@
 ﻿import { useState, useEffect, useCallback } from "react";
-import { TbX, TbKey, TbFileCode, TbCategory, TbPuzzle, TbPhoto, TbClock, TbAdjustments, TbRobot, TbSparkles, TbRocket, TbTool, TbInfoCircle, TbPlugConnected } from "react-icons/tb";
+import { TbX, TbKey, TbFileCode, TbCategory, TbPuzzle, TbPhoto, TbClock, TbAdjustments, TbRobot, TbSparkles, TbRocket, TbTool, TbInfoCircle, TbPlugConnected, TbDatabaseExport } from "react-icons/tb";
 import { ApiKeysSection } from "./ApiKeysSection";
 import { WorkflowsSection } from "./WorkflowsSection";
 import { AssetTypesSection } from "./AssetTypesSection";
@@ -9,6 +9,7 @@ import { GenerationsSection } from "./GenerationsSection";
 import { CanvasAgentSection } from "./CanvasAgentSection";
 import { PromptEnhancerSection } from "./PromptEnhancerSection";
 import { FeatureWorkflowsSection } from "./FeatureWorkflowsSection";
+import { BackupSection } from "./BackupSection";
 import { McpSection } from "./McpSection";
 import { applyUiFont, loadUiFont, saveUiFont, type UiFont } from "../../lib/uiFont";
 import { SETTINGS_NAV, type SettingsTab } from "./settingsNav";
@@ -31,6 +32,7 @@ const NAV_ICONS: Record<SettingsTab, typeof TbKey> = {
   loras: TbPuzzle,
   presets: TbPhoto,
   history: TbClock,
+  backup: TbDatabaseExport,
   connect: TbPlugConnected,
 };
 
@@ -352,6 +354,8 @@ export function AdminPanel({ isOpen, onClose, apiBaseUrl, theme, onThemeChange, 
         return <PresetsSection apiBaseUrl={apiBaseUrl} />;
       case "history":
         return <GenerationsSection apiBaseUrl={apiBaseUrl} />;
+      case "backup":
+        return <BackupSection />;
       case "connect":
         return <McpSection />;
       default:

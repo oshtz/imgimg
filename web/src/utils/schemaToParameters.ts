@@ -258,7 +258,7 @@ function resolveRef(ref: string, definitions?: Record<string, any>): Record<stri
  * Return a copy of the object without $ref, allOf, oneOf, anyOf keys.
  */
 function stripRefs(obj: Record<string, any>): Record<string, any> {
-  const { $ref, allOf, oneOf, anyOf, ...rest } = obj;
+  const { $ref: _ref, allOf: _allOf, oneOf: _oneOf, anyOf: _anyOf, ...rest } = obj;
   return rest;
 }
 

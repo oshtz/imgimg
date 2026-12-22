@@ -13,6 +13,7 @@ import {
   setActiveEnhancerPreset,
   type EnhancerPreset,
 } from "../../tauri-api";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { downloadJson, buildEnhancerPresetsExport } from "../../utils/exportJson";
 
 interface PromptEnhancerSectionProps {
@@ -35,6 +36,7 @@ export function PromptEnhancerSection({ apiBaseUrl }: PromptEnhancerSectionProps
   const [newPresetName, setNewPresetName] = useState("");
   const [newPresetPrompt, setNewPresetPrompt] = useState("");
   const [showNewForm, setShowNewForm] = useState(false);
+  const [presetToDelete, setPresetToDelete] = useState<{ id: string; name: string } | null>(null);
 
   useEffect(() => {
     async function loadSettings() {
@@ -121,7 +123,7 @@ export function PromptEnhancerSection({ apiBaseUrl }: PromptEnhancerSectionProps
   }
 
   async function handleDeletePreset(id: string, name: string) {
-    if (!confirm(`Delete preset "${name}"?`)) return;
+    setPresetToDelete(null);
     try {
       await deleteEnhancerPreset(id);
       await refreshPresets();
@@ -428,7 +430,7 @@ export function PromptEnhancerSection({ apiBaseUrl }: PromptEnhancerSectionProps
                     {preset.id !== "default" && (
                       <button
                         type="button"
-                        onClick={() => void handleDeletePreset(preset.id, preset.name)}
+                        onClick={() => setPresetToDelete({ id: preset.id, name: preset.name })}
                         className="rounded p-1 text-zinc-400 hover:text-red-500 dark:text-zinc-500 dark:hover:text-red-400"
                         title="Delete preset"
                       >
@@ -465,6 +467,17 @@ export function PromptEnhancerSection({ apiBaseUrl }: PromptEnhancerSectionProps
           })}
         </div>
       </div>
+
+      <ConfirmDialog
+        isOpen={presetToDelete !== null}
+        title="Delete preset"
+        message={`Delete preset "${presetToDelete?.name}"? This cannot be undone.`}
+        confirmLabel="Delete"
+        onConfirm={() => {
+          if (presetToDelete) void handleDeletePreset(presetToDelete.id, presetToDelete.name);
+        }}
+        onCancel={() => setPresetToDelete(null)}
+      />
     </div>
   );
 }
