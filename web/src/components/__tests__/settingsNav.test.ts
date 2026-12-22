@@ -16,7 +16,7 @@ describe("settings navigation", () => {
     expect(new Set(SETTINGS_TABS).size).toBe(SETTINGS_TABS.length);
     expect([...SETTINGS_TABS].sort()).toEqual(
       [
-        "about", "api-keys", "asset-types", "canvas-agent", "connect", "feature-workflows", "getting-started",
+        "about", "api-keys", "asset-types", "backup", "canvas-agent", "connect", "feature-workflows", "getting-started",
         "history", "loras", "preferences", "presets", "prompt-enhancer", "workflows",
       ].sort(),
     );

@@ -216,13 +216,16 @@ pub async fn update_status(
     Ok(())
 }
 
+/// Close out jobs that died with the app. Ones a cloud provider is still
+/// running are left for `generation_dispatch::resume_unfinished`.
 pub async fn reconcile_interrupted_jobs(pool: &SqlitePool) -> AppResult<u64> {
     let result = sqlx::query(
         "UPDATE generations
          SET status = 'interrupted',
              error = 'The app closed before this operation finished. Retry it when ready.',
              updated_at = ?
-         WHERE status IN ('queued', 'running', 'cancel_requested')",
+         WHERE status IN ('queued', 'running', 'cancel_requested')
+           AND id NOT IN (SELECT generation_id FROM remote_jobs)",
     )
     .bind(now_iso())
     .execute(pool)
@@ -772,6 +775,49 @@ mod tests {
             workflow_params: None,
             library: Default::default(),
         }
+    }
+
+    #[tokio::test]
+    async fn restart_interrupts_only_jobs_no_provider_is_still_running() {
+        use crate::providers::remote_job::{RemoteJob, RemoteProvider};
+        use crate::stores::remote_job_store;
+
+        let pool = pool().await;
+        for id in ["g1", "g2", "g3"] {
+            create(&pool, &generation(id, "cat", "w1", "m1"))
+                .await
+                .unwrap();
+        }
+        // g3 timed out earlier: it waits for the user to press Retry.
+        update_status(&pool, "g3", "failed", None, None)
+            .await
+            .unwrap();
+        for id in ["g2", "g3"] {
+            let job = RemoteJob {
+                provider: RemoteProvider::Replicate,
+                remote_id: format!("remote-{id}"),
+                generation_id: id.into(),
+                status_url: "https://example.com/status".into(),
+                result_url: None,
+                cancel_url: None,
+                output_path: None,
+                asset_type: "image".into(),
+                slot: None,
+            };
+            remote_job_store::save(&pool, &job).await.unwrap();
+            let saved = remote_job_store::for_generation(&pool, id).await.unwrap();
+            assert_eq!(saved, vec![job]);
+        }
+
+        assert_eq!(reconcile_interrupted_jobs(&pool).await.unwrap(), 1);
+        let first = get(&pool, "g1").await.unwrap().unwrap();
+        assert_eq!(first.status, "interrupted");
+        assert_eq!(
+            remote_job_store::unfinished_generations(&pool)
+                .await
+                .unwrap(),
+            vec![("g2".to_string(), "queued".to_string())]
+        );
     }
 
     #[tokio::test]

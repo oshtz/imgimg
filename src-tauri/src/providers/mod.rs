@@ -16,6 +16,7 @@ pub mod prompt_batch;
 pub mod prompt_enhancer;
 pub mod prompt_keywords;
 pub mod prompt_variants;
+pub mod remote_job;
 pub mod replicate_proxy;
 pub mod schema_to_parameters;
 pub mod workflow_manager;

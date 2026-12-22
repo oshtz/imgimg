@@ -23,6 +23,81 @@ pub use crate::providers::comfy_types::{
     SaveNodeMapping, SimpleImageParams,
 };
 
+/// A prompt on a ComfyUI server. Dropping it while armed stops the prompt.
+pub(crate) struct PromptGuard {
+    http_client: reqwest::Client,
+    base_url: String,
+    pub(crate) prompt_id: String,
+    armed: bool,
+    runtime: tokio::runtime::Handle,
+}
+
+impl PromptGuard {
+    pub(crate) fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for PromptGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let client = self.http_client.clone();
+        let base_url = self.base_url.clone();
+        let prompt_id = self.prompt_id.clone();
+        self.runtime.spawn(async move {
+            if let Err(error) = stop_prompt(&client, &base_url, &prompt_id).await {
+                log::warn!("Could not stop ComfyUI prompt {prompt_id}: {error}");
+            }
+        });
+    }
+}
+
+async fn stop_prompt(client: &reqwest::Client, base_url: &str, prompt_id: &str) -> AppResult<()> {
+    let timeout = Duration::from_secs(10);
+    let post = |path: &str, body: serde_json::Value| {
+        client
+            .post(format!("{base_url}{path}"))
+            .json(&body)
+            .timeout(timeout)
+            .send()
+    };
+    // Harmless if it already left the queue.
+    post("/queue", serde_json::json!({ "delete": [prompt_id] }))
+        .await?
+        .error_for_status()?;
+
+    // Older servers ignore prompt_id and interrupt whatever is running, which
+    // may be someone else's prompt, so check first.
+    let queue: serde_json::Value = client
+        .get(format!("{base_url}/queue"))
+        .timeout(timeout)
+        .send()
+        .await?
+        .json()
+        .await?;
+    let running = queue["queue_running"]
+        .as_array()
+        .is_some_and(|items| items.iter().any(|item| item[1] == prompt_id));
+    if running {
+        post("/interrupt", serde_json::json!({ "prompt_id": prompt_id }))
+            .await?
+            .error_for_status()?;
+    }
+    Ok(())
+}
+
+/// Stops the preview stream when dropped. Dropping a bare `JoinHandle` would
+/// leave it running, and previews mark a cancelled generation as running.
+struct PreviewStream(tokio::task::JoinHandle<()>);
+
+impl Drop for PreviewStream {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 // ── ComfyProxy ──
 
 pub struct ComfyProxy {
@@ -143,12 +218,29 @@ impl ComfyProxy {
 
     // ── Submit ──
 
-    /// Submit a workflow prompt to ComfyUI. Returns the prompt_id.
-    pub async fn submit_prompt(
+    /// Submit a workflow and wait for its outputs. Aborting the wait takes the
+    /// prompt off the server's queue, or stops it if it is running.
+    async fn run_prompt(
         &self,
         workflow: &serde_json::Value,
         client_id: &str,
-    ) -> AppResult<String> {
+        min_images: usize,
+        no_timeout: bool,
+    ) -> AppResult<ComfyHistoryItem> {
+        let guard = self.submit_prompt(workflow, client_id).await?;
+        let history = self
+            .poll_history(&guard.prompt_id, min_images, no_timeout)
+            .await;
+        guard.disarm();
+        history
+    }
+
+    /// Submit a workflow prompt to ComfyUI.
+    pub(crate) async fn submit_prompt(
+        &self,
+        workflow: &serde_json::Value,
+        client_id: &str,
+    ) -> AppResult<PromptGuard> {
         let url = format!("{}/prompt", self.base_url);
         // The workflow may be wrapped as { "meta": {...}, "prompt": { nodes... } }.
         // ComfyUI expects only the node graph, so unwrap and strip non-node keys.
@@ -173,27 +265,38 @@ impl ComfyProxy {
             "client_id": client_id,
         });
 
-        let resp = self
+        let request = self
             .http_client
             .post(&url)
             .json(&body)
-            .timeout(Duration::from_secs(30))
-            .send()
-            .await?;
+            .timeout(Duration::from_secs(30));
+        let http_client = self.http_client.clone();
+        let base_url = self.base_url.clone();
 
-        if !resp.status().is_success() {
-            let body_text = resp.text().await.unwrap_or_default();
-            return Err(AppError::ProviderError(format!(
-                "ComfyUI prompt submission failed: {body_text}"
-            )));
-        }
-
-        let data: serde_json::Value = resp.json().await?;
-        let prompt_id = data["prompt_id"]
-            .as_str()
-            .ok_or_else(|| AppError::ProviderError("No prompt_id in response".into()))?;
-
-        Ok(prompt_id.to_string())
+        // In its own task, so cancelling while this is in flight still learns
+        // the prompt's ID and drops the guard, which stops it.
+        tokio::spawn(async move {
+            let resp = request.send().await?;
+            if !resp.status().is_success() {
+                let body_text = resp.text().await.unwrap_or_default();
+                return Err(AppError::ProviderError(format!(
+                    "ComfyUI prompt submission failed: {body_text}"
+                )));
+            }
+            let data: serde_json::Value = resp.json().await?;
+            let prompt_id = data["prompt_id"]
+                .as_str()
+                .ok_or_else(|| AppError::ProviderError("No prompt_id in response".into()))?;
+            Ok(PromptGuard {
+                http_client,
+                base_url,
+                prompt_id: prompt_id.to_string(),
+                armed: true,
+                runtime: tokio::runtime::Handle::current(),
+            })
+        })
+        .await
+        .map_err(|error| AppError::Internal(format!("Submission task failed: {error}")))?
     }
 
     // ── Poll History ──
@@ -308,10 +411,9 @@ impl ComfyProxy {
             self.start_preview_stream(&client_id, &params.generation_id, params.item_index);
 
         // Submit workflow
-        let prompt_id = self.submit_prompt(&params.workflow, &client_id).await?;
-
-        // Poll history
-        let history = self.poll_history(&prompt_id, batch_size, false).await?;
+        let history = self
+            .run_prompt(&params.workflow, &client_id, batch_size, false)
+            .await?;
 
         // Stop preview stream
         drop(ws_handle);
@@ -379,11 +481,10 @@ impl ComfyProxy {
         let client_id = uuid::Uuid::new_v4().to_string();
         let mappings = parse_save_node_mappings(&params.workflow);
 
-        // Submit workflow
-        let prompt_id = self.submit_prompt(&params.workflow, &client_id).await?;
-
-        // Poll history (no timeout — full sets can take a long time)
-        let history = self.poll_history(&prompt_id, 1, true).await?;
+        // No timeout — full sets can take a long time
+        let history = self
+            .run_prompt(&params.workflow, &client_id, 1, true)
+            .await?;
 
         // Collect assets from history
         let images = flatten_images(&history);
@@ -488,8 +589,7 @@ impl ComfyProxy {
 
         let client_id = uuid::Uuid::new_v4().to_string();
         let _ws = self.start_preview_stream(&client_id, generation_id, Some(item_index));
-        let prompt_id = self.submit_prompt(workflow, &client_id).await?;
-        let history = self.poll_history(&prompt_id, 1, false).await?;
+        let history = self.run_prompt(workflow, &client_id, 1, false).await?;
 
         let images = flatten_images(&history);
         let img_ref = images
@@ -514,8 +614,9 @@ impl ComfyProxy {
         let filename_base = format!("rembg_item_{}_{}", params.item_index, ts);
 
         let client_id = uuid::Uuid::new_v4().to_string();
-        let prompt_id = self.submit_prompt(&params.workflow, &client_id).await?;
-        let history = self.poll_history(&prompt_id, 1, false).await?;
+        let history = self
+            .run_prompt(&params.workflow, &client_id, 1, false)
+            .await?;
 
         let images = flatten_images(&history);
         let img_ref = images
@@ -583,7 +684,7 @@ impl ComfyProxy {
         client_id: &str,
         generation_id: &str,
         item_index: Option<i64>,
-    ) -> Option<tokio::task::JoinHandle<()>> {
+    ) -> PreviewStream {
         // Best-effort: preview streaming is optional
         let ws_url = format!(
             "{}/ws?clientId={}",
@@ -597,7 +698,7 @@ impl ComfyProxy {
         let idx = item_index;
         let event_hub = self.event_hub.clone();
 
-        Some(tokio::spawn(async move {
+        PreviewStream(tokio::spawn(async move {
             let result = tokio_tungstenite::connect_async(&ws_url).await;
             let (ws_stream, _) = match result {
                 Ok(r) => r,
@@ -650,5 +751,94 @@ impl ComfyProxy {
                 }
             }
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    /// A server with `running` in progress. Returns its URL and requests seen.
+    async fn comfy(running: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buffer = [0_u8; 4096];
+                let read = stream.read(&mut buffer).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&buffer[..read]).to_string();
+                let line = text.lines().next().unwrap_or_default().to_string();
+                let body = if line.starts_with("GET /queue") {
+                    format!(r#"{{"queue_running":[[1,"{running}",{{}}]],"queue_pending":[]}}"#)
+                } else {
+                    r#"{"prompt_id":"mine"}"#.to_string()
+                };
+                log.lock().unwrap().push(line);
+                let _ = stream
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+            }
+        });
+        (base, seen)
+    }
+
+    async fn abandon(running: &'static str) -> Vec<String> {
+        let (base, seen) = comfy(running).await;
+        let config = AppConfig {
+            comfy_poll_interval_ms: 5,
+            ..Default::default()
+        };
+        let proxy = ComfyProxy::new(
+            base,
+            reqwest::Client::new(),
+            Arc::new(LocalStorage::new(std::env::temp_dir())),
+            config,
+        );
+        let task = tokio::spawn(async move {
+            let _ = proxy
+                .run_prompt(&serde_json::json!({}), "client", 1, false)
+                .await;
+        });
+        let sees = |part: &'static str| {
+            let seen = seen.clone();
+            async move {
+                for _ in 0..200 {
+                    if seen.lock().unwrap().iter().any(|l| l.contains(part)) {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                panic!("never saw {part}");
+            }
+        };
+        sees("GET /history/mine").await;
+        task.abort();
+        sees("GET /queue").await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let lines = seen.lock().unwrap().clone();
+        lines
+    }
+
+    #[tokio::test]
+    async fn abandoning_a_prompt_stops_it_but_never_someone_elses() {
+        let mine = abandon("mine").await;
+        assert!(mine.iter().any(|l| l.starts_with("POST /queue")));
+        assert!(mine.iter().any(|l| l.starts_with("POST /interrupt")));
+
+        let other = abandon("other").await;
+        assert!(other.iter().any(|l| l.starts_with("POST /queue")));
+        assert!(!other.iter().any(|l| l.starts_with("POST /interrupt")));
     }
 }

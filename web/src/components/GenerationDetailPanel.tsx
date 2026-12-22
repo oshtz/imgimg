@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { TbArrowsMaximize, TbBrush, TbChevronDown, TbCopy, TbDownload, TbHistory, TbPhotoOff, TbRefresh, TbSend, TbTrash, TbX, TbLoader, TbCheck, TbEdit, TbPlayerPlay } from "react-icons/tb";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { TbArrowsMaximize, TbBrush, TbChevronDown, TbCopy, TbDownload, TbHistory, TbPhotoOff, TbRefresh, TbSend, TbTrash, TbX, TbLoader, TbEdit, TbPlayerPlay } from "react-icons/tb";
 import type { ApiBaseUrl, AssetTypeForInpaint, AssetTypeForRegen, WorkflowSummary } from "../api";
 import type { Asset, Generation } from "../types";
 import type { AssetTypeRegistry } from "../assetTypeRegistry";
@@ -19,7 +19,6 @@ import {
   makeSortAssets,
   workflowLabel,
   pickDefaultAsset,
-  statusPill,
 } from "./detail/generationUtils";
 
 export { statusPill } from "./detail/generationUtils";

@@ -170,7 +170,7 @@ function PipelineForm({ pipeline, selectedImageId, running, runnable, onRun, onD
   const valueFor = (key: string) => Object.hasOwn(values, key) ? values[key] : "";
   const ready = names.every((key) => valueFor(key).trim());
   const steps = pipeline.steps.map((step) => ({
-    ...step, prompt: step.prompt.replace(/\[([^\[\]]+)\]/g, (token, key) => valueFor(key).trim() || token),
+    ...step, prompt: step.prompt.replace(/\[([^[\]]+)\]/g, (token, key) => valueFor(key).trim() || token),
   }));
 
   async function remove() {

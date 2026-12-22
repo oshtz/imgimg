@@ -3,7 +3,7 @@
  * e.g., "A [FOO] and [BAR] and [FOO]" → ["FOO", "BAR"]
  */
 export function extractVariables(text: string): string[] {
-  const regex = /\[([^\[\]]+)\]/g;
+  const regex = /\[([^[\]]+)\]/g;
   const seen = new Set<string>();
   const result: string[] = [];
   let match: RegExpExecArray | null;

@@ -11,6 +11,7 @@ export type SettingsTab =
   | "presets"
   | "feature-workflows"
   | "history"
+  | "backup"
   | "connect"
   | "preferences";
 
@@ -30,6 +31,7 @@ export const SETTINGS_NAV: SettingsNavGroup[] = [
       { id: "preferences", label: "Preferences" },
       { id: "getting-started", label: "Getting started" },
       { id: "history", label: "History" },
+      { id: "backup", label: "Backup" },
       { id: "about", label: "About" },
     ],
   },

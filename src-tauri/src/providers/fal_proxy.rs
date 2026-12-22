@@ -1,4 +1,4 @@
-//! fal.ai API proxy — queue-based job submission and polling.
+//! fal.ai API proxy — queue-based job submission.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,9 +8,8 @@ use sqlx::SqlitePool;
 use crate::config::AppConfig;
 use crate::db::models::Asset;
 use crate::error::{AppError, AppResult};
-use crate::providers::common::{
-    build_data_url, download_asset, download_bytes, key_headers, timestamp_suffix,
-};
+use crate::providers::common::{build_data_url, download_bytes, key_headers};
+use crate::providers::remote_job::{self, AssetSlot, RemoteContext, RemoteJob, RemoteProvider};
 use crate::services::storage::LocalStorage;
 
 const FAL_QUEUE_BASE: &str = "https://queue.fal.run";
@@ -69,16 +68,30 @@ impl FalProxy {
         Ok(value.to_string())
     }
 
-    /// Submit a job, poll for completion, and return the output URL.
-    pub async fn run_prediction(
+    /// Follow a request, now or after a restart.
+    pub async fn remote_context(&self) -> AppResult<RemoteContext> {
+        Ok(RemoteContext::new(
+            self.http_client.clone(),
+            self.storage.clone(),
+            self.db.clone(),
+            key_headers(&self.get_api_key().await?)?,
+            self.config.fal_timeout_ms,
+            self.config.fal_poll_interval_ms,
+        ))
+    }
+
+    /// Submit a job, wait for it, and store the output as an asset.
+    pub async fn generate_and_save(
         &self,
+        generation_id: &str,
+        asset_type: &str,
+        slot: Option<AssetSlot>,
         input: &serde_json::Value,
         endpoint_id: &str,
         file_input_keys: &[&str],
         output_path: Option<&str>,
-        preferred: &[&str],
-    ) -> AppResult<(String, String)> {
-        let api_key = self.get_api_key().await?;
+    ) -> AppResult<Asset> {
+        let ctx = self.remote_context().await?;
 
         // Resolve file inputs
         let mut resolved_input = input.clone();
@@ -99,172 +112,48 @@ impl FalProxy {
             }
         }
 
-        // Submit to queue
-        let url = format!("{}/{}", FAL_QUEUE_BASE, endpoint_id);
-        let headers = key_headers(&api_key)?;
-        let resp = self
+        let request = self
             .http_client
-            .post(&url)
-            .headers(headers)
+            .post(format!("{FAL_QUEUE_BASE}/{endpoint_id}"))
+            .headers(ctx.headers.clone())
             .json(&resolved_input)
-            .timeout(Duration::from_secs(30))
-            .send()
-            .await?;
+            .timeout(Duration::from_secs(30));
+        let generation_id = generation_id.to_string();
+        let asset_type = asset_type.to_string();
+        let output_path = output_path.map(str::to_string);
 
-        if !resp.status().is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            return Err(AppError::ProviderError(format!(
-                "fal.ai submission failed: {body}"
-            )));
-        }
-
-        let submit_data: serde_json::Value = resp.json().await?;
-        let status_url = submit_data["status_url"]
-            .as_str()
-            .ok_or_else(|| AppError::ProviderError("No status_url in fal response".into()))?
-            .to_string();
-        let response_url = submit_data["response_url"]
-            .as_str()
-            .ok_or_else(|| AppError::ProviderError("No response_url in fal response".into()))?
-            .to_string();
-
-        // Poll until completion
-        self.poll_status(&status_url, &api_key).await?;
-
-        // Fetch final result
-        let result_resp = self
-            .http_client
-            .get(&response_url)
-            .headers(key_headers(&api_key)?)
-            .timeout(Duration::from_secs(30))
-            .send()
-            .await?;
-
-        if !result_resp.status().is_success() {
-            let body = result_resp.text().await.unwrap_or_default();
-            return Err(AppError::ProviderError(format!(
-                "fal.ai result fetch failed: {body}"
-            )));
-        }
-
-        let output: serde_json::Value = result_resp.json().await?;
-        // A path set by the workflow wins. Otherwise images[0].url, and failing
-        // that any file in the result (video, audio and 3D models put theirs
-        // under other keys), preferring the kind the workflow makes.
-        let output_url = match output_path {
-            Some(path) => extract_output_url(&output, Some(path)),
-            None => extract_output_url(&output, None)
-                .filter(|_| preferred.is_empty())
-                .or_else(|| crate::providers::common::pick_output_url(&output, preferred)),
-        }
-        .ok_or_else(|| AppError::ProviderError("No output URL in fal response".into()))?;
-
-        let ext = crate::providers::common::url_extension(&output_url).unwrap_or_default();
-        let content_type = crate::providers::common::infer_content_type(&ext).to_string();
-
-        Ok((output_url, content_type))
-    }
-
-    async fn poll_status(&self, status_url: &str, api_key: &str) -> AppResult<()> {
-        let deadline =
-            tokio::time::Instant::now() + Duration::from_millis(self.config.fal_timeout_ms);
-        let interval = self.config.fal_poll_interval_ms;
-
-        loop {
-            let resp = self
-                .http_client
-                .get(status_url)
-                .headers(key_headers(api_key)?)
-                .timeout(Duration::from_secs(10))
-                .send()
-                .await?;
-
-            if resp.status().is_success() {
-                let data: serde_json::Value = resp.json().await?;
-                let status = data["status"].as_str().unwrap_or("");
-                match status {
-                    "COMPLETED" => return Ok(()),
-                    "FAILED" => {
-                        let error = data["error"].as_str().unwrap_or("Unknown").to_string();
-                        return Err(AppError::ProviderError(format!(
-                            "fal.ai job failed: {error}"
-                        )));
-                    }
-                    _ => {} // IN_QUEUE, IN_PROGRESS
-                }
+        remote_job::submit(ctx, async move {
+            let resp = request.send().await?;
+            if !resp.status().is_success() {
+                let body = resp.text().await.unwrap_or_default();
+                return Err(AppError::ProviderError(format!(
+                    "fal.ai submission failed: {body}"
+                )));
             }
-
-            if tokio::time::Instant::now() >= deadline {
-                return Err(AppError::Timeout("fal.ai job polling timed out".into()));
-            }
-
-            tokio::time::sleep(Duration::from_millis(interval)).await;
-        }
-    }
-
-    pub async fn generate_and_save(
-        &self,
-        generation_id: &str,
-        asset_type: &str,
-        item_index: Option<i64>,
-        input: &serde_json::Value,
-        endpoint_id: &str,
-        file_input_keys: &[&str],
-        output_path: Option<&str>,
-        filename_prefix: Option<&str>,
-    ) -> AppResult<Asset> {
-        let preferred = crate::providers::common::preferred_output_extensions(asset_type);
-        let (output_url, _content_type) = self
-            .run_prediction(input, endpoint_id, file_input_keys, output_path, preferred)
-            .await?;
-
-        if output_url.is_empty() {
-            return Err(AppError::ProviderError("No output URL from fal.ai".into()));
-        }
-
-        let ext = crate::providers::common::output_extension(&output_url, asset_type);
-        let filename = format!(
-            "{}_{}.{}",
-            filename_prefix.unwrap_or("image"),
-            timestamp_suffix(),
-            ext
-        );
-
-        download_asset(
-            &self.http_client,
-            &self.storage,
-            &output_url,
-            None,
-            60_000,
-            generation_id,
-            asset_type,
-            item_index,
-            &filename,
-        )
+            let data: serde_json::Value = resp.json().await?;
+            let field = |name: &str| {
+                data[name]
+                    .as_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| AppError::ProviderError(format!("No {name} in fal response")))
+            };
+            let status_url = field("status_url")?;
+            Ok(RemoteJob {
+                provider: RemoteProvider::Fal,
+                remote_id: field("request_id").unwrap_or_else(|_| status_url.clone()),
+                generation_id,
+                status_url,
+                result_url: Some(field("response_url")?),
+                cancel_url: field("cancel_url").ok(),
+                output_path,
+                asset_type,
+                slot,
+            })
+        })
+        .await?
+        .collect()
         .await
     }
-}
-
-/// Extract output URL from fal.ai response using a dot-path like "images[0].url".
-fn extract_output_url(output: &serde_json::Value, path: Option<&str>) -> Option<String> {
-    let path = path.unwrap_or("images[0].url");
-
-    let mut current = output;
-    for segment in path.split('.') {
-        // Check for array index: "images[0]"
-        if let Some(bracket_pos) = segment.find('[') {
-            let key = &segment[..bracket_pos];
-            let idx_str = &segment[bracket_pos + 1..segment.len() - 1];
-            let idx: usize = idx_str.parse().ok()?;
-
-            current = current.get(key)?;
-            current = current.get(idx)?;
-        } else {
-            current = current.get(segment)?;
-        }
-    }
-
-    current.as_str().map(|s| s.to_string())
 }
 
 fn is_local_url(url: &str) -> bool {

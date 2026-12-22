@@ -11,7 +11,7 @@ The **canvas** is the home screen: an infinite board where images, video, audio 
 - **Generation settings** — open the sliders in the prompt bar to set a seed, dimensions, a local LoRA or other inputs supported by the current workflow or model. Overrides apply to the current model across runs and reset when you switch models or boards.
 - **History** — select a result and open *History* to follow its source and branches. *Show connections* draws links on the board. *Rerun original* uses the saved inputs. Change the prompt or seed to create a branch, or choose *Edit this result* to use the output as a new reference.
 - **Reusable workflows** — open *History* on a successful single-image result and choose *Save as workflow*. Pick the first step and put placeholders such as `[SUBJECT]` in any prompts. In *Library → Workflows*, fill each value once for all steps. If the first step used a reference, you can replace it with one selected canvas image.
-- **Queue** — submitted jobs keep their place when you switch boards. After an interrupted run, select the failed cell and choose *Retry*. Restarting never automatically resubmits a paid request.
+- **Queue** — submitted jobs keep their place when you switch boards. If the app closes while a Replicate, FAL or Kie job is running, it picks the job up again at the next start. If it loses contact with one, select the failed cell and choose *Retry* to collect the same job without paying again. A job the provider reports as failed is run again by *Retry*, which may cost money. Restarting never automatically resubmits a paid request. Cancelling also stops the job at Replicate, FAL or ComfyUI; Kie offers no way to do that, so a cancelled Kie job may still be charged.
 - **Variable grids** — write `[COLOR]` (or any `[NAME]`) in a prompt, list values, and get a labelled grid in a frame.
 - **Compare** — choose up to six image models in the prompt bar, apply the selection, then review the shared aspect ratio and press *Generate*. Each prompt and repetition gets its own row. *Library → Comparisons* restores recent results in a labelled frame without running them again.
 - **Iterate** — start a thread from the image prompt bar and generate one result per turn. For models that accept images, *Select latest result* makes the next turn use the new image as a reference. Resume an existing thread from *Library → Threads*.
@@ -22,11 +22,11 @@ The **canvas** is the home screen: an infinite board where images, video, audio 
 - **Share** — export a selection, a frame or a whole board as a self-contained web page, a PDF or a PNG.
 - **Command palette** — `Cmd/Ctrl+K` jumps to any board, view, workflow or setting.
 
-The earlier Generate, Gallery, Compare, Iterate, Audio Desk and Prompts views are still in the sidebar, under *More views*.
+Workflows that make full sets or layered images run from the workflow dashboard, which opens from the logo. Gallery, Audio Desk and Prompts are in the sidebar, under *More views*.
 
 In the prompt bar, drag reference thumbnails or use the arrow keys to reorder them. The first reference anchors the branch. Comparisons use the same references across models, up to the lowest input limit. The prompt bar estimates the run total when every model has a saved price.
 
-Saved workflows keep a local copy of the recipes and reference inputs in SQLite (schema v6). They survive deletion of the source history. Delete a workflow separately to remove its saved inputs. Older recipes may lack inputs. Runs use the current workflow templates and models, and some providers ignore seeds, so output may vary.
+Saved workflows keep a local copy of the recipes and reference inputs in SQLite (schema v7). They survive deletion of the source history. Delete a workflow separately to remove its saved inputs. Older recipes may lack inputs. Runs use the current workflow templates and models, and some providers ignore seeds, so output may vary.
 
 Each step runs once and supplies the first reference for the next edit. Other references keep their saved order. Cloud steps may incur charges. Switching boards, closing the app, stopping the workflow or losing a result prevents further steps from starting. Jobs already submitted stay in the normal queue and follow its restart rules.
 
@@ -71,6 +71,7 @@ npm run tauri:build
 ## Tests
 
 ```bash
+npm run lint        # web (ESLint)
 npm run test        # web (vitest)
 npm run test:coverage # web coverage with enforced thresholds
 npm run test:rust   # src-tauri (cargo test)
@@ -116,6 +117,8 @@ Anything that holds the token can start generations with your provider accounts,
 imgimg stores settings, generation metadata, workflows, canvas state, Iterate threads, and Audio Desk metadata in the app's per-user SQLite database. Provider API keys are stored separately in the native OS credential vault; Tauri commands return only presence flags and masked hints.
 
 Generated assets use immutable UUID filenames and atomic `.part` writes. SQLite migrations are versioned and create a consistent database backup before upgrading an existing schema. Treat the app data directory, exported archives, backups, and logs as private user data.
+
+Settings → Backup saves the library (database and media) to one ZIP and restores it on this or another computer. API keys and interface preferences are not included. A restore restarts the app and moves the library it replaces to a `library-before-restore-…` folder in the app data directory; delete that folder when you no longer need it.
 
 Generated media stays local unless you send a generation request to a configured cloud provider. Cloud provider requests are governed by that provider's own terms and data handling.
 

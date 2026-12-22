@@ -11,7 +11,7 @@ const DEPRECATED_BUNDLED_WORKFLOW_IDS: &[&str] = &[
     "replicate-grok-imagine-video",
     "replicate-qwen3-tts",
 ];
-pub const LATEST_SCHEMA_VERSION: i64 = 6;
+pub const LATEST_SCHEMA_VERSION: i64 = 7;
 
 /// Add a column to a table if it doesn't already exist. Returns `true` if the
 /// column was added, `false` if it was already present. Real ALTER errors
@@ -580,6 +580,33 @@ pub async fn run_migrations(pool: &SqlitePool, db_path: Option<&Path>) -> AppRes
     .execute(pool)
     .await?;
 
+    // v7: connectors drawn on a board, and jobs already accepted by a cloud
+    // provider so a restart or a retry can pick them up instead of paying again.
+    add_column_if_missing(
+        pool,
+        "canvas_states",
+        "connectors",
+        "TEXT NOT NULL DEFAULT '[]'",
+    )
+    .await?;
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS remote_jobs (
+            provider TEXT NOT NULL,
+            remote_id TEXT NOT NULL,
+            generation_id TEXT NOT NULL,
+            data TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+            PRIMARY KEY (provider, remote_id)
+        )",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_remote_jobs_generation ON remote_jobs(generation_id)",
+    )
+    .execute(pool)
+    .await?;
+
     for version in (previous_version + 1)..=LATEST_SCHEMA_VERSION {
         sqlx::query("INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)")
             .bind(version)
@@ -630,12 +657,18 @@ async fn backup_database_if_populated(
         "{stem}.pre-v{LATEST_SCHEMA_VERSION}-from-v{previous_version}-{}.db",
         uuid::Uuid::new_v4()
     ));
-    let escaped = backup_path.to_string_lossy().replace('\'', "''");
+    snapshot_database(pool, &backup_path).await?;
+    log::info!("Created pre-migration backup at {}", backup_path.display());
+    Ok(())
+}
+
+/// Write a consistent copy of the open database to `target`, which must not exist.
+pub async fn snapshot_database(pool: &SqlitePool, target: &Path) -> AppResult<()> {
+    let escaped = target.to_string_lossy().replace('\'', "''");
     // The path is ours (app data directory plus a UUID) and its quotes are escaped.
     sqlx::query(sqlx::AssertSqlSafe(format!("VACUUM INTO '{escaped}'")))
         .execute(pool)
         .await?;
-    log::info!("Created pre-migration backup at {}", backup_path.display());
     Ok(())
 }
 

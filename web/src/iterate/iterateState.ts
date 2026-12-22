@@ -1,4 +1,3 @@
-import type { WorkflowSummary } from "../api";
 import type { Asset, Generation } from "../types";
 import { isMeshAsset } from "../canvas/mesh/meshFormats";
 import { mediaKindForAsset } from "../utils/media";
@@ -89,10 +88,6 @@ export function pickImageAsset(generation: Generation) {
   return generation.assets.find(isImageAsset) ?? null;
 }
 
-export function pickFirstImageFile(files: Iterable<File> | ArrayLike<File>) {
-  return Array.from(files).find((file) => file.type.startsWith("image/")) ?? null;
-}
-
 export function findLatestThreadImage(thread: IterateThread, generations: Generation[]) {
   const generationById = new Map(generations.map((generation) => [generation.id, generation]));
 
@@ -107,21 +102,4 @@ export function findLatestThreadImage(thread: IterateThread, generations: Genera
   }
 
   return null;
-}
-
-export function getIterateWorkflowOptions(
-  workflows: WorkflowSummary[],
-  enabledProviders: Record<string, boolean>,
-) {
-  return workflows.filter((workflow) => {
-    if (workflow.outputMode !== "single_image") return false;
-    if (workflow.providerAvailable === false) return false;
-    if (workflow.engine && enabledProviders[workflow.engine] === false) return false;
-    return true;
-  });
-}
-
-export function resolveTurnGeneration(turn: IterateTurn, generations: Generation[]) {
-  if (!turn.generationId) return null;
-  return generations.find((generation) => generation.id === turn.generationId) ?? null;
 }

@@ -14,7 +14,6 @@ import {
   type ProviderStatus,
   type WorkflowOrganization,
   type WorkflowOrderItem,
-  type WorkflowFolder,
 } from "../client";
 import { AssetTypeRegistry, EMPTY_REGISTRY } from "../assetTypeRegistry";
 

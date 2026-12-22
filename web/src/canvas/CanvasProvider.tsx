@@ -162,7 +162,6 @@ export function CanvasProvider({ children, apiBaseUrl, canvasId, currentUser }: 
             loadedNodes = serverState.nodes as CanvasNode[];
           } else {
             // Try one-time migration from localStorage
-            let migratedFromLocal = false;
             try {
               const raw = localStorage.getItem(LEGACY_STORAGE_KEY);
               if (raw) {
@@ -176,7 +175,6 @@ export function CanvasProvider({ children, apiBaseUrl, canvasId, currentUser }: 
                     nextZIndex: parsed.nextZIndex ?? 1,
                   });
                   migratedNodes = parsed.nodes as CanvasNode[];
-                  migratedFromLocal = true;
                   await putCanvasState(apiBaseUrl, {
                     nodes: parsed.nodes,
                     chatMessages: parsed.chatMessages ?? [],

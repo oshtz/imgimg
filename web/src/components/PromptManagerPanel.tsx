@@ -60,7 +60,7 @@ export function PromptManagerPanel({ savedPrompts, onSavedPromptsChange }: Promp
     vars.forEach((v, i) => colorMap.set(v, i));
     // Split by [VAR] pattern
     const parts: React.ReactNode[] = [];
-    const regex = /\[([^\[\]]+)\]/g;
+    const regex = /\[([^[\]]+)\]/g;
     let lastIndex = 0;
     let match: RegExpExecArray | null;
     while ((match = regex.exec(text)) !== null) {

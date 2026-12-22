@@ -4,7 +4,6 @@ import { toast } from "sonner";
 import {
   getAdminSettings,
   putAdminSettings,
-  type AdminSettingsSummary,
   type ApiBaseUrl,
 } from "../../client";
 
@@ -23,7 +22,6 @@ export function CanvasAgentSection({ apiBaseUrl }: CanvasAgentSectionProps) {
 
   // Effective defaults from server (shown as placeholders when fields are empty)
   const [effectiveModel, setEffectiveModel] = useState("anthropic/claude-sonnet-4");
-  const [effectiveTemperature, setEffectiveTemperature] = useState("0.7");
 
   // Default system prompt from the server (used for pre-populating and reset)
   const [defaultSystemPrompt, setDefaultSystemPrompt] = useState("");
@@ -51,7 +49,6 @@ export function CanvasAgentSection({ apiBaseUrl }: CanvasAgentSectionProps) {
         setSavedSystemPrompt(data.canvasAgentSystemPrompt ?? "");
         setSavedTemperature(t);
         setEffectiveModel(data.canvasAgentModelEffective);
-        setEffectiveTemperature(String(data.canvasAgentTemperatureEffective));
       } catch (e) {
         setError(e instanceof Error ? e.message : "Failed to load settings");
       } finally {
@@ -88,7 +85,6 @@ export function CanvasAgentSection({ apiBaseUrl }: CanvasAgentSectionProps) {
       setSavedSystemPrompt(data.canvasAgentSystemPrompt ?? "");
       setSavedTemperature(t);
       setEffectiveModel(data.canvasAgentModelEffective);
-      setEffectiveTemperature(String(data.canvasAgentTemperatureEffective));
       toast.success("Canvas agent settings saved");
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Failed to save settings");

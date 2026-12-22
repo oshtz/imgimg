@@ -26,6 +26,7 @@ jobs:
       - run: npm run check:versions
       - run: npm audit --audit-level=high
       - run: npm audit --prefix web --audit-level=high
+      - run: npm run lint
       - run: npm run build
       - run: npm run test:coverage
       - run: npm run test:cli
@@ -59,3 +60,27 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           ignore: RUSTSEC-2026-0235 # rkyv is not enabled; no patched 0.7 release exists.
           working-directory: src-tauri
+
+  # The app ships for these two, so run what depends on the platform there too.
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      IMGIMG_TEST_MANIFEST: "1" # Lets the unit tests start on Windows; see src-tauri/build.rs.
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm run test:cli
+      - run: cargo clippy --manifest-path src-tauri/Cargo.toml --lib --tests -- -D warnings
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --lib

@@ -352,6 +352,7 @@ describe("Tauri mode", () => {
       pinnedWorkflowIds: ["wf-1"],
       selectedProviderModelId: "pm-1",
       activeEngine: "comfyui",
+      connectors: [{ id: "c1", fromNodeId: "n1", toNodeId: "n2" }],
     };
     await putCanvasLocalState("canvas_t1", state);
     expect(tauriMock.saveCanvasState).toHaveBeenCalledWith({
@@ -364,6 +365,7 @@ describe("Tauri mode", () => {
       pinnedWorkflowIds: ["wf-1"],
       selectedProviderModelId: "pm-1",
       activeEngine: "comfyui",
+      connectors: [{ id: "c1", fromNodeId: "n1", toNodeId: "n2" }],
     });
   });
 
@@ -379,6 +381,7 @@ describe("Tauri mode", () => {
       pinnedWorkflowIds: [],
       selectedProviderModelId: null,
       activeEngine: null,
+      connectors: [],
     });
   });
 

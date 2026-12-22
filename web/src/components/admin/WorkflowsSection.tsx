@@ -71,6 +71,8 @@ export function WorkflowsSection({ apiBaseUrl, onWorkflowsChanged }: WorkflowsSe
   const [loadingWorkflowId, setLoadingWorkflowId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState<{ id: string; label: string } | null>(null);
+  // What to do once the user agrees to lose unsaved changes.
+  const [discardConfirm, setDiscardConfirm] = useState<{ message: string; proceed: () => void } | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [exporting, setExporting] = useState(false);
 
@@ -166,16 +168,17 @@ export function WorkflowsSection({ apiBaseUrl, onWorkflowsChanged }: WorkflowsSe
     }
   }, [editor?.templateJson]);
 
-  // Handle workflow selection with unsaved changes warning
-  const handleSelectWorkflow = useCallback(
-    async (workflowId: string) => {
-      if (hasUnsavedChanges) {
-        const confirmed = window.confirm(
-          "You have unsaved changes. Discard them and select another workflow?"
-        );
-        if (!confirmed) return;
-      }
+  /** Run `proceed` now, or after the user agrees to lose unsaved changes. */
+  const guardUnsaved = useCallback(
+    (message: string, proceed: () => void) => {
+      if (hasUnsavedChanges) setDiscardConfirm({ message, proceed });
+      else proceed();
+    },
+    [hasUnsavedChanges]
+  );
 
+  const openWorkflow = useCallback(
+    async (workflowId: string) => {
       setLoadingWorkflowId(workflowId);
       setJsonError(null);
       try {
@@ -221,24 +224,21 @@ export function WorkflowsSection({ apiBaseUrl, onWorkflowsChanged }: WorkflowsSe
         setLoadingWorkflowId(null);
       }
     },
-    [apiBaseUrl, hasUnsavedChanges]
+    []
   );
 
-  // Handle new workflow
-  const handleNewWorkflow = useCallback(() => {
-    if (hasUnsavedChanges) {
-      const confirmed = window.confirm(
-        "You have unsaved changes. Discard them and create a new workflow?"
-      );
-      if (!confirmed) return;
-    }
+  const handleSelectWorkflow = (workflowId: string) =>
+    guardUnsaved("You have unsaved changes. Discard them and select another workflow?", () => void openWorkflow(workflowId));
 
-    const newEditor = { ...INITIAL_EDITOR_STATE };
-    setEditor(newEditor);
-    setOriginalEditor(newEditor);
-    setSelectedWorkflowId(null);
-    setJsonError(null);
-  }, [hasUnsavedChanges]);
+  // Handle new workflow
+  const handleNewWorkflow = () =>
+    guardUnsaved("You have unsaved changes. Discard them and create a new workflow?", () => {
+      const newEditor = { ...INITIAL_EDITOR_STATE };
+      setEditor(newEditor);
+      setOriginalEditor(newEditor);
+      setSelectedWorkflowId(null);
+      setJsonError(null);
+    });
 
   const handleExportAll = useCallback(async () => {
     setExporting(true);
@@ -268,16 +268,13 @@ export function WorkflowsSection({ apiBaseUrl, onWorkflowsChanged }: WorkflowsSe
   }, [apiBaseUrl]);
 
   // Handle cancel
-  const handleCancel = useCallback(() => {
-    if (hasUnsavedChanges) {
-      const confirmed = window.confirm("Discard unsaved changes?");
-      if (!confirmed) return;
-    }
-    setEditor(null);
-    setOriginalEditor(null);
-    setSelectedWorkflowId(null);
-    setJsonError(null);
-  }, [hasUnsavedChanges]);
+  const handleCancel = () =>
+    guardUnsaved("Discard unsaved changes?", () => {
+      setEditor(null);
+      setOriginalEditor(null);
+      setSelectedWorkflowId(null);
+      setJsonError(null);
+    });
 
   // Handle save
   async function handleSave() {
@@ -908,6 +905,19 @@ export function WorkflowsSection({ apiBaseUrl, onWorkflowsChanged }: WorkflowsSe
         onConfirm={handleDelete}
         onCancel={() => setDeleteConfirm(null)}
         isDestructive
+      />
+
+      <ConfirmDialog
+        isOpen={discardConfirm !== null}
+        title="Unsaved changes"
+        message={discardConfirm?.message ?? ""}
+        confirmLabel="Discard"
+        cancelLabel="Keep editing"
+        onConfirm={() => {
+          discardConfirm?.proceed();
+          setDiscardConfirm(null);
+        }}
+        onCancel={() => setDiscardConfirm(null)}
       />
     </div>
   );

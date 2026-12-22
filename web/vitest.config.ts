@@ -6,11 +6,11 @@ export default defineConfig({
     include: ["src/**/__tests__/**/*.test.ts"],
     coverage: {
       provider: "v8",
-      include: ["src/**/*.ts"],
+      include: ["src/**/*.{ts,tsx}"],
       exclude: [
         "src/**/__tests__/**",
         "src/**/*.d.ts",
-        "src/**/*.tsx",
+        "src/main.tsx",
         "src/vite-env.d.ts",
         "src/**/index.ts",
         "src/**/types.ts",
@@ -22,11 +22,10 @@ export default defineConfig({
         "src/canvas/mesh/meshEngine.ts",
       ],
       reporter: ["text", "json-summary"],
+      // Separate minimums, so well-tested logic cannot hide untested components.
       thresholds: {
-        statements: 79,
-        branches: 70,
-        functions: 74,
-        lines: 81,
+        "src/**/*.ts": { statements: 79, branches: 70, functions: 74, lines: 81 },
+        "src/**/*.tsx": { statements: 21, branches: 22, functions: 22, lines: 22 },
       },
     }
   }

@@ -4,7 +4,6 @@ import {
   TbPuzzle,
   TbRefresh,
   TbSearch,
-  TbCheck,
   TbLoader2,
   TbAlertCircle,
   TbChevronDown,

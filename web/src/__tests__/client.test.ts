@@ -61,7 +61,6 @@ const mockTauri = vi.hoisted(() => ({
   getDefaultSystemPrompts: vi.fn().mockResolvedValue({ canvasAgent: "", promptEnhancer: "" }),
   updateAdminSettings: vi.fn().mockResolvedValue({}),
   getFeatureWorkflowConfig: vi.fn().mockResolvedValue({ inpaintWorkflowId: null, outpaintWorkflowId: null, rembgWorkflowId: null }),
-  getCompareModels: vi.fn().mockResolvedValue([]),
   getCompareGroups: vi.fn().mockResolvedValue([]),
   listCanvases: vi.fn().mockResolvedValue([]),
 }));
@@ -844,15 +843,7 @@ describe("unpinWorkflow", () => {
   });
 });
 
-// ג”€ג”€ getCompareModels / getCompareGroups ג”€ג”€
-
-describe("getCompareModels", () => {
-  it("delegates to tauri", async () => {
-    mockTauri.getCompareModels.mockResolvedValueOnce([{ id: "m1" }]);
-    const result = await client.getCompareModels("http://localhost");
-    expect(result).toEqual([{ id: "m1" }]);
-  });
-});
+// ג”€ג”€ getCompareGroups ג”€ג”€
 
 describe("getCompareGroups", () => {
   it("delegates to tauri", async () => {

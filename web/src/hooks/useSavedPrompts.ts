@@ -67,7 +67,6 @@ export function useSavedPrompts(): [SavedPrompt[], (next: SavedPrompt[]) => void
 
     // Diff: find upserts and deletes
     const nextIds = new Set(next.map((p) => p.id));
-    const prevIds = new Set(prev.map((p) => p.id));
 
     // Deleted
     for (const p of prev) {

@@ -17,16 +17,18 @@ use tauri::Manager;
 
 use crate::config::{db_path, load_config, save_config, storage_dir};
 use crate::db::migrations::run_migrations;
+use crate::providers::generation_dispatch::{self, DispatchContext};
 use crate::services::event_hub::EventHub;
+use crate::services::library_backup;
 use crate::services::storage::migrate_to_flat_storage;
 use crate::state::AppState;
 use crate::stores::{admin_settings, generation_store, workflow_store};
 
 // Import all commands
 use crate::commands::{
-    admin::*, app_info::*, asset_types::*, canvas::*, compare::*, enhancer_presets::*, gallery::*,
-    generations::*, health::*, library::*, mcp::*, models::*, pipelines::*, presets::*, prompts::*,
-    saved_prompts::*, storage::*, workflow_org::*, workflows::*, workspace_state::*,
+    admin::*, app_info::*, asset_types::*, backup::*, canvas::*, compare::*, enhancer_presets::*,
+    gallery::*, generations::*, health::*, library::*, mcp::*, models::*, pipelines::*, presets::*,
+    prompts::*, saved_prompts::*, storage::*, workflow_org::*, workflows::*, workspace_state::*,
 };
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -53,6 +55,11 @@ pub fn run() {
                 .app_data_dir()
                 .map_err(|error| format!("failed to resolve app data dir: {error}"))?;
             std::fs::create_dir_all(&data_dir)?;
+
+            // A restore chosen last session replaces the library before it is opened.
+            app.manage(RestoreNotice::new(library_backup::apply_pending_restore(
+                &data_dir,
+            )?));
 
             // Load config
             let mut config = load_config(&data_dir)?;
@@ -127,6 +134,14 @@ pub fn run() {
             let queue = state.generation_queue.clone();
             tauri::async_runtime::spawn(async move {
                 queue.start();
+            });
+
+            // Pick up results of cloud jobs that outlived the last session.
+            let resume_ctx = DispatchContext::from_state(&state);
+            tauri::async_runtime::spawn(async move {
+                if let Err(error) = generation_dispatch::resume_unfinished(&resume_ctx).await {
+                    log::warn!("Could not resume unfinished jobs: {error}");
+                }
             });
 
             // Thumbnail anything generated before thumbnails existed. Runs in
@@ -291,8 +306,11 @@ pub fn run() {
             get_workspace_state,
             save_workspace_state,
             get_app_info,
+            // Backup
+            create_library_backup,
+            restore_library_backup,
+            take_restore_notice,
             // Compare
-            get_compare_models,
             get_compare_groups,
         ])
         .run(tauri::generate_context!())

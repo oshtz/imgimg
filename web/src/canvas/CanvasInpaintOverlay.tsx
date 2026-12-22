@@ -246,7 +246,7 @@ export function CanvasInpaintOverlay({ node, viewport, apiBaseUrl, onComplete, o
     setSubmitting(true);
     try {
       const { createInpaintAssetVersion } = await import("../client");
-      const result = await createInpaintAssetVersion(apiBaseUrl, node.generationId, {
+      await createInpaintAssetVersion(apiBaseUrl, node.generationId, {
         assetType: "image",
         prompt: prompt.trim(),
         imageDataUrl: exported.imageDataUrl,

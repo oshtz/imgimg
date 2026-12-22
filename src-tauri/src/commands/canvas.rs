@@ -124,6 +124,7 @@ pub async fn save_canvas_state(
     pinned_workflow_ids: Option<serde_json::Value>,
     selected_provider_model_id: Option<String>,
     active_engine: Option<String>,
+    connectors: Option<serde_json::Value>,
 ) -> AppResult<()> {
     let gid = game_id.as_deref().unwrap_or("default");
     canvas_state::upsert(
@@ -137,6 +138,7 @@ pub async fn save_canvas_state(
         pinned_workflow_ids.as_ref(),
         selected_provider_model_id.as_deref(),
         active_engine.as_deref(),
+        connectors.as_ref(),
         "local-user",
         "user@imgimg.local",
     )

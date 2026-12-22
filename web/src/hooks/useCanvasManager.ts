@@ -6,13 +6,14 @@ import { toast } from "sonner";
 import { getCanvasState, type ApiBaseUrl } from "../client";
 import { resolveStorageUrl } from "../utils/assets";
 import { usePersistedState } from "./usePersistedState";
+import type { AppView } from "../lib/appView";
 import type { CanvasMeta } from "../canvas/canvasStorage";
 import { putCanvasLocalState } from "../canvas/canvasStorage";
 
 export function useCanvasManager(
   apiBaseUrl: ApiBaseUrl,
   storageReady: boolean,
-  setActiveView: (view: "generate" | "gallery" | "canvas" | "compare" | "prompts") => void,
+  setActiveView: (view: AppView) => void,
   setSidebarCollapsed: (fn: (prev: boolean) => boolean) => void,
 ) {
   const [canvases, setCanvases] = useState<CanvasMeta[]>(() => listCanvases());
