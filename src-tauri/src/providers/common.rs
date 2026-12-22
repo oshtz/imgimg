@@ -137,6 +137,10 @@ pub async fn download_asset(
     }
     let response = request.send().await?;
     let status = response.status();
+    // Temporary, so callers can tell it from a file that is gone.
+    if status.is_server_error() {
+        response.error_for_status_ref()?;
+    }
     if !status.is_success() {
         let body = response.text().await.unwrap_or_default();
         return Err(AppError::ProviderError(format!(

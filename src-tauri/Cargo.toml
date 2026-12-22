@@ -1,6 +1,6 @@
 [package]
 name = "imgimg"
-version = "0.5.0"
+version = "0.5.1"
 description = "Local AI image generation tool"
 authors = ["oshtz"]
 license = "MIT"

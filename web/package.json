@@ -1,7 +1,7 @@
 {
   "name": "imgimg-web",
   "private": true,
-  "version": "0.5.0",
+  "version": "0.5.1",
   "license": "MIT",
   "engines": {
     "node": ">=24.0.0"

@@ -1,25 +1,22 @@
-# imgimg v0.5.0
+# imgimg v0.5.1
 
-Cloud jobs you have paid for now survive a restart or a dropped connection, and you can back up your whole library to one file.
+This release fixes Kie, which could not return results in any earlier version, and makes recovering paid jobs more reliable.
+
+## Kie
+
+- imgimg now checks Kie jobs at the address Kie documents, and reads its results and error messages correctly. Before, a job could be accepted and charged without its result ever arriving. The v0.5.0 notes said Kie jobs could be picked up again after a restart; that did not work until this version.
+- Kie runs with workflows you add yourself. If yours uses the endpoint `/api/v1/task/create`, change it to `/api/v1/jobs/createTask`, because Kie does not have the old one. Check that the request body matches the model's page in the [Kie docs](https://docs.kie.ai/).
 
 ## Paid jobs
 
-- Quit or lose your connection while a Replicate, FAL or Kie job is running, and imgimg picks the same job up again when you reopen it.
-- **Retry** rejoins a job that imgimg lost contact with, at no extra charge. If the provider reports that the job failed, **Retry** starts a new paid run.
-- **Cancel** now stops the job at Replicate, FAL and ComfyUI. Kie jobs can't be stopped once submitted, so Kie may still charge for them.
+- A finished result is no longer lost if the app closes while saving it. imgimg collects it again at the next start, at no extra charge.
+- If the server holding a finished result is briefly unavailable, **Retry** now collects that result instead of paying for a new run.
 
-## Backup and restore
+## Security
 
-- **Settings → Backup** saves your generations, media, boards, prompts and workflows to one ZIP file. API keys and interface preferences are not included.
-- Restoring a backup restarts the app. Your current library is moved to a separate folder and is never deleted.
-
-## Fixes
-
-- Arrows drawn between items on a board are saved with the board.
-- Clearing a board, deleting an enhancer preset and discarding workflow edits now wait for you to confirm.
+- Updated `postcss-selector-parser` for a published advisory.
 
 ## Upgrading
 
-- First launch upgrades the local database to schema v7. The app backs up populated databases before migration.
-- The separate Compare and Iterate views are gone, because the canvas does both. Your threads and comparisons are in the **Library**, and models pinned in Iterate move to the canvas prompt bar. Gallery, Audio Desk and Prompts remain under **More views**. Click the logo to open Generate.
+- Your library does not change if you are coming from v0.5.0. From older versions, the first launch upgrades the database to schema v7 after backing it up.
 - On Apple Silicon, download the signed and notarized DMG. On Windows x64, download the unsigned `imgimg-Portable.exe`. Verify downloads against `SHA256SUMS.txt`.

@@ -803,6 +803,7 @@ mod tests {
                 output_path: None,
                 asset_type: "image".into(),
                 slot: None,
+                collected: false,
             };
             remote_job_store::save(&pool, &job).await.unwrap();
             let saved = remote_job_store::for_generation(&pool, id).await.unwrap();
@@ -818,6 +819,56 @@ mod tests {
                 .unwrap(),
             vec![("g2".to_string(), "queued".to_string())]
         );
+    }
+
+    #[tokio::test]
+    async fn a_downloaded_result_is_picked_up_again_until_it_is_stored() {
+        use crate::providers::remote_job::{RemoteJob, RemoteProvider};
+        use crate::stores::remote_job_store;
+
+        let pool = pool().await;
+        create(&pool, &generation("g1", "cat", "w1", "m1"))
+            .await
+            .unwrap();
+        let job = |remote_id: &str| RemoteJob {
+            provider: RemoteProvider::Kie,
+            remote_id: remote_id.into(),
+            generation_id: "g1".into(),
+            status_url: "https://example.com/status".into(),
+            result_url: None,
+            cancel_url: None,
+            output_path: None,
+            asset_type: "image".into(),
+            slot: None,
+            collected: false,
+        };
+        for id in ["downloaded", "running"] {
+            remote_job_store::save(&pool, &job(id)).await.unwrap();
+        }
+        remote_job_store::mark_collected(&pool, &job("downloaded"))
+            .await
+            .unwrap();
+
+        // The app dies here: nothing may be written off.
+        assert_eq!(reconcile_interrupted_jobs(&pool).await.unwrap(), 0);
+        let jobs = remote_job_store::for_generation(&pool, "g1").await.unwrap();
+        assert_eq!(jobs.len(), 2);
+
+        // Storing one result must not forget a job that is still running.
+        remote_job_store::forget_collected(&pool, "g1")
+            .await
+            .unwrap();
+        let jobs = remote_job_store::for_generation(&pool, "g1").await.unwrap();
+        assert_eq!(jobs, vec![job("running")]);
+    }
+
+    #[test]
+    fn jobs_recorded_by_the_previous_version_still_load() {
+        let job: crate::providers::remote_job::RemoteJob = serde_json::from_str(
+            r#"{"provider":"kie","remote_id":"r","generation_id":"g","status_url":"https://x","result_url":null,"cancel_url":null,"output_path":null,"asset_type":"image","slot":null}"#,
+        )
+        .unwrap();
+        assert!(!job.collected);
     }
 
     #[tokio::test]
