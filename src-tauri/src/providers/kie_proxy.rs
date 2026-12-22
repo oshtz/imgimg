@@ -101,19 +101,29 @@ impl KieProxy {
                 provider: RemoteProvider::Kie,
                 remote_id: task_id.to_string(),
                 generation_id,
-                status_url: format!("{KIE_BASE}/api/v1/task/{task_id}"),
+                status_url: kie_status_url(task_id),
                 result_url: None,
                 // Kie documents no way to stop a task.
                 cancel_url: None,
                 output_path: None,
                 asset_type,
                 slot,
+                collected: false,
             })
         })
         .await?
         .collect()
         .await
     }
+}
+
+/// Every current Kie model reports here, whichever endpoint created the task.
+/// <https://docs.kie.ai/market/common/get-task-detail>
+pub fn kie_status_url(task_id: &str) -> String {
+    format!(
+        "{KIE_BASE}/api/v1/jobs/recordInfo?taskId={}",
+        urlencoding::encode(task_id)
+    )
 }
 
 fn kie_endpoint_url(endpoint: &str) -> AppResult<reqwest::Url> {
@@ -142,13 +152,23 @@ fn kie_endpoint_url(endpoint: &str) -> AppResult<reqwest::Url> {
 
 #[cfg(test)]
 mod endpoint_tests {
-    use super::kie_endpoint_url;
+    use super::{kie_endpoint_url, kie_status_url};
+
+    #[test]
+    fn status_is_read_from_the_documented_endpoint() {
+        assert_eq!(
+            kie_status_url("task_nano-banana_1&x"),
+            "https://api.kie.ai/api/v1/jobs/recordInfo?taskId=task_nano-banana_1%26x"
+        );
+    }
 
     #[test]
     fn kie_endpoints_are_confined_to_the_provider_host() {
         assert_eq!(
-            kie_endpoint_url("/api/v1/task/create").unwrap().as_str(),
-            "https://api.kie.ai/api/v1/task/create"
+            kie_endpoint_url("/api/v1/jobs/createTask")
+                .unwrap()
+                .as_str(),
+            "https://api.kie.ai/api/v1/jobs/createTask"
         );
 
         for endpoint in [

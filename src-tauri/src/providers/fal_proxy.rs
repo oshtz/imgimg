@@ -148,6 +148,7 @@ impl FalProxy {
                 output_path,
                 asset_type,
                 slot,
+                collected: false,
             })
         })
         .await?

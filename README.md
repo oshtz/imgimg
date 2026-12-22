@@ -45,7 +45,7 @@ Cost tracking is exact only where the provider reports it (OpenRouter). For othe
 - **OpenRouter** - cloud image generation + prompt enhancement
 - **Replicate** - cloud image / video / audio
 - **FAL** - cloud image / video / audio
-- **Kie** - cloud generation
+- **Kie** - cloud generation with your own workflows. Set `meta.engine` to `kie` and `meta.kie.endpoint` to `/api/v1/jobs/createTask` and put the request body from the model's page in the [Kie docs](https://docs.kie.ai/) under `prompt.template`
 
 API keys are configured in-app under Settings → API Keys and stored in the native OS credential vault (Windows Credential Manager or macOS Keychain).
 

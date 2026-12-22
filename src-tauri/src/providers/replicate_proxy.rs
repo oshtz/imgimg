@@ -217,6 +217,7 @@ impl ReplicateProxy {
                 output_path: None,
                 asset_type,
                 slot,
+                collected: false,
             })
         })
         .await?

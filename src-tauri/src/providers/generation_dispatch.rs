@@ -11,7 +11,7 @@ use crate::providers::comfy_proxy::{
     ComfyProxy, FullSetParams, RemoveBackgroundParams, SimpleImageParams,
 };
 use crate::providers::fal_proxy::FalProxy;
-use crate::providers::kie_proxy::KieProxy;
+use crate::providers::kie_proxy::{kie_status_url, KieProxy};
 use crate::providers::openrouter_proxy::{ImageGenParams, OpenRouterProxy};
 use crate::providers::remote_job::{AssetSlot, RemoteJob, RemoteJobGuard, RemoteProvider};
 use crate::providers::replicate_proxy::ReplicateProxy;
@@ -638,6 +638,7 @@ async fn finish_generation(
     let completed = generation_store::finish_job(&ctx.db, generation_id, job_id, "succeeded", None)
         .await
         .map_err(|e| e.to_string())?;
+    forget_stored_jobs(ctx, generation_id).await;
     if completed {
         ctx.event_hub.emit_generation_event(&GenerationEvent {
             generation_id: generation_id.into(),
@@ -651,7 +652,14 @@ async fn finish_generation(
 
 // ── Picking up jobs a provider already accepted ──
 
-async fn remote_guard(ctx: &DispatchContext, job: RemoteJob) -> AppResult<RemoteJobGuard> {
+/// Call once a generation's results are in the library, never before.
+async fn forget_stored_jobs(ctx: &DispatchContext, generation_id: &str) {
+    if let Err(error) = remote_job_store::forget_collected(&ctx.db, generation_id).await {
+        log::warn!("Could not forget the finished jobs of {generation_id}: {error}");
+    }
+}
+
+async fn remote_guard(ctx: &DispatchContext, mut job: RemoteJob) -> AppResult<RemoteJobGuard> {
     let (http, config, storage, db) = (
         ctx.http_client.clone(),
         ctx.config.clone(),
@@ -670,6 +678,8 @@ async fn remote_guard(ctx: &DispatchContext, job: RemoteJob) -> AppResult<Remote
                 .await?
         }
         RemoteProvider::Kie => {
+            // v0.5.0 recorded an address that does not exist.
+            job.status_url = kie_status_url(&job.remote_id);
             KieProxy::new(http, config, storage, db)
                 .remote_context()
                 .await?
@@ -792,6 +802,10 @@ async fn follow_remote_jobs(
                         failure.get_or_insert(error);
                     }
                 }
+            }
+            // Another job failed, so Retry starts over: these are stored and done.
+            if failure.is_some() && !assets.is_empty() {
+                forget_stored_jobs(&job_ctx, &run_id).await;
             }
             let result = failure.map_or(Ok(assets), Err);
             finish_generation(
@@ -1354,6 +1368,7 @@ pub async fn dispatch_regenerate(
     stored_asset.asset_type = at.to_string();
     stored_asset.item_index = item_index;
     generation_store::upsert_asset(&ctx.db, generation_id, &stored_asset).await?;
+    forget_stored_jobs(ctx, generation_id).await;
 
     Ok(stored_asset)
 }

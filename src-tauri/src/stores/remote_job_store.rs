@@ -33,6 +33,26 @@ pub async fn delete(pool: &SqlitePool, job: &RemoteJob) -> AppResult<()> {
     Ok(())
 }
 
+/// Note that a job's output is downloaded and only has to be stored.
+pub async fn mark_collected(pool: &SqlitePool, job: &RemoteJob) -> AppResult<()> {
+    let job = RemoteJob {
+        collected: true,
+        ..job.clone()
+    };
+    save(pool, &job).await
+}
+
+/// Drop the jobs of a generation whose output is now in the library.
+pub async fn forget_collected(pool: &SqlitePool, generation_id: &str) -> AppResult<()> {
+    sqlx::query(
+        "DELETE FROM remote_jobs WHERE generation_id = ? AND json_extract(data, '$.collected')",
+    )
+    .bind(generation_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 pub async fn for_generation(pool: &SqlitePool, generation_id: &str) -> AppResult<Vec<RemoteJob>> {
     let rows: Vec<(String,)> = sqlx::query_as(
         "SELECT data FROM remote_jobs WHERE generation_id = ? ORDER BY created_at, remote_id",

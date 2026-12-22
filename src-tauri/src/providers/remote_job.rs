@@ -59,21 +59,70 @@ impl RemoteProvider {
     }
 
     fn state(self, data: &serde_json::Value) -> RemoteState {
-        let (status, error) = match self {
-            Self::Kie => (&data["data"]["status"], &data["data"]["error"]),
-            _ => (&data["status"], &data["error"]),
-        };
-        match (self, status.as_str().unwrap_or_default()) {
-            (Self::Replicate, "succeeded")
-            | (Self::Fal, "COMPLETED")
-            | (Self::Kie, "completed") => RemoteState::Done,
-            (Self::Replicate, "failed" | "canceled" | "aborted")
-            | (Self::Fal, "FAILED")
-            | (Self::Kie, "failed") => {
-                RemoteState::Failed(error.as_str().unwrap_or("Unknown error").to_string())
+        let status = data["status"].as_str().unwrap_or_default();
+        match (self, status) {
+            (Self::Kie, _) => kie_state(data),
+            (Self::Replicate, "succeeded") | (Self::Fal, "COMPLETED") => RemoteState::Done,
+            (Self::Replicate, "failed" | "canceled" | "aborted") | (Self::Fal, "FAILED") => {
+                RemoteState::Failed(
+                    data["error"]
+                        .as_str()
+                        .unwrap_or("Unknown error")
+                        .to_string(),
+                )
             }
             _ => RemoteState::Pending,
         }
+    }
+
+    /// What an HTTP error from the status endpoint says about the job.
+    fn error_state(self, status: StatusCode, body: String) -> RemoteState {
+        match status.as_u16() {
+            401 | 403 => RemoteState::BadKey,
+            404 | 410 => RemoteState::NotFound,
+            408 | 429 => RemoteState::Pending,
+            code if self == Self::Kie => {
+                let data = serde_json::from_str(&body).unwrap_or_default();
+                kie_error_state(code.into(), &data)
+            }
+            400..=499 => RemoteState::Failed(body),
+            _ => RemoteState::Pending,
+        }
+    }
+}
+
+/// Kie answers most errors with HTTP 200 and the real code in the body.
+/// <https://docs.kie.ai/market/common/get-task-detail>
+fn kie_state(data: &serde_json::Value) -> RemoteState {
+    match data["code"].as_i64() {
+        Some(200) => {}
+        Some(code) => return kie_error_state(code, data),
+        None => return RemoteState::Pending,
+    }
+    let task = &data["data"];
+    match task["state"].as_str().unwrap_or_default() {
+        "success" => RemoteState::Done,
+        "fail" => RemoteState::Failed(
+            [&task["failMsg"], &task["failCode"]]
+                .into_iter()
+                .filter_map(|value| value.as_str())
+                .find(|text| !text.is_empty())
+                .unwrap_or("Unknown error")
+                .to_string(),
+        ),
+        _ => RemoteState::Pending,
+    }
+}
+
+fn kie_error_state(code: i64, data: &serde_json::Value) -> RemoteState {
+    match code {
+        401 | 403 => RemoteState::BadKey,
+        // 422 is "recordInfo is null": Kie does not know the task.
+        404 | 410 | 422 => RemoteState::NotFound,
+        501 => RemoteState::Failed(data["msg"].as_str().unwrap_or("Unknown error").to_string()),
+        // Rate limits, maintenance and server errors say nothing about the
+        // task, which is paid for: keep asking.
+        _ => RemoteState::Pending,
     }
 }
 
@@ -81,6 +130,8 @@ enum RemoteState {
     Pending,
     Done,
     Failed(String),
+    NotFound,
+    BadKey,
 }
 
 /// The slot of an existing generation a job refills, when it is not a new one.
@@ -105,6 +156,9 @@ pub struct RemoteJob {
     pub output_path: Option<String>,
     pub asset_type: String,
     pub slot: Option<AssetSlot>,
+    /// The output was downloaded, but may not be in the library yet.
+    #[serde(default)]
+    pub collected: bool,
 }
 
 #[derive(Clone)]
@@ -167,7 +221,9 @@ impl RemoteJobGuard {
         }
     }
 
-    /// Wait for the job, then download and return its output.
+    /// Wait for the job, then download and return its output. The record stays
+    /// until the caller has stored the asset and calls
+    /// [`remote_job_store::forget_collected`], so a crash in between loses nothing.
     pub async fn collect(mut self) -> AppResult<Asset> {
         let Some(job) = self.job.clone() else {
             return Err(AppError::Internal(
@@ -177,10 +233,13 @@ impl RemoteJobGuard {
         let result = follow(&self.ctx, &job).await;
         // From here on the job is no longer ours to cancel.
         self.job = None;
-        if !matches!(result, Err(Stop::Paused(_))) {
-            if let Err(error) = remote_job_store::delete(&self.ctx.db, &job).await {
-                log::warn!("Could not forget {} job: {error}", job.provider.label());
-            }
+        let recorded = match &result {
+            Ok(_) => remote_job_store::mark_collected(&self.ctx.db, &job).await,
+            Err(Stop::Ended(_)) => remote_job_store::delete(&self.ctx.db, &job).await,
+            Err(Stop::Paused(_)) => Ok(()),
+        };
+        if let Err(error) = recorded {
+            log::warn!("Could not update {} job: {error}", job.provider.label());
         }
         result.map_err(|stop| match stop {
             Stop::Ended(error) | Stop::Paused(error) => error,
@@ -316,53 +375,55 @@ async fn poll(
     let name = job.provider.label();
     let mut not_found = 0;
     loop {
-        let response = ctx
+        let reply = ctx
             .http_client
             .get(url)
             .headers(ctx.headers.clone())
             .timeout(Duration::from_secs(30))
             .send()
             .await;
-        match response {
+        let answer = match reply {
             Ok(response) if response.status().is_success() => {
-                not_found = 0;
-                // A cut-off body is a connection problem like any other.
-                if let Ok(data) = response.json::<serde_json::Value>().await {
-                    match state(&data) {
+                match response.json::<serde_json::Value>().await {
+                    Ok(data) => match state(&data) {
                         RemoteState::Done => return Ok(data),
-                        RemoteState::Failed(error) => {
-                            return Err(Stop::Ended(AppError::ProviderError(format!(
-                                "{name} job failed: {error}"
-                            ))))
-                        }
-                        RemoteState::Pending => {}
-                    }
+                        other => other,
+                    },
+                    // A cut-off body is a connection problem like any other.
+                    Err(_) => RemoteState::Pending,
                 }
             }
-            Ok(response) => match response.status() {
-                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                    return Err(Stop::Paused(AppError::ProviderError(format!(
-                        "{name} rejected the API key. Check it in Settings, then press Retry to collect this result."
-                    ))))
-                }
-                StatusCode::NOT_FOUND | StatusCode::GONE => {
-                    not_found += 1;
-                    if not_found >= MAX_NOT_FOUND {
-                        return Err(Stop::Ended(AppError::ProviderError(format!(
-                            "{name} no longer has this job."
-                        ))));
-                    }
-                }
-                StatusCode::TOO_MANY_REQUESTS | StatusCode::REQUEST_TIMEOUT => {}
-                status if status.is_client_error() => {
-                    let body = response.text().await.unwrap_or_default();
+            Ok(response) => {
+                let status = response.status();
+                log::debug!("{name} status check returned {status}");
+                let body = response.text().await.unwrap_or_default();
+                job.provider.error_state(status, body)
+            }
+            Err(error) => {
+                log::debug!("{name} status check failed, trying again: {error}");
+                RemoteState::Pending
+            }
+        };
+        match answer {
+            RemoteState::Failed(error) => {
+                return Err(Stop::Ended(AppError::ProviderError(format!(
+                    "{name} job failed: {error}"
+                ))))
+            }
+            RemoteState::BadKey => {
+                return Err(Stop::Paused(AppError::ProviderError(format!(
+                    "{name} rejected the API key. Check it in Settings, then press Retry to collect this result."
+                ))))
+            }
+            RemoteState::NotFound => {
+                not_found += 1;
+                if not_found >= MAX_NOT_FOUND {
                     return Err(Stop::Ended(AppError::ProviderError(format!(
-                        "{name} job failed: {body}"
+                        "{name} no longer has this job."
                     ))));
                 }
-                status => log::debug!("{name} status check returned {status}, trying again"),
-            },
-            Err(error) => log::debug!("{name} status check failed, trying again: {error}"),
+            }
+            RemoteState::Pending | RemoteState::Done => not_found = 0,
         }
 
         if Instant::now() >= deadline {
@@ -379,7 +440,16 @@ fn output_url(job: &RemoteJob, data: &serde_json::Value, preferred: &[&str]) -> 
         // One URL, a list of them, or an object of named files (3D models
         // come with preview videos): keep the kind the workflow makes.
         RemoteProvider::Replicate => pick_output_url(&data["output"], preferred),
-        RemoteProvider::Kie => data["data"]["result"]["url"].as_str().map(str::to_owned),
+        // `resultJson` is JSON inside a string; `response` is the same, parsed.
+        RemoteProvider::Kie => {
+            let task = &data["data"];
+            let result = match task["resultJson"].as_str().map(serde_json::from_str) {
+                Some(Ok(result)) => result,
+                _ => task["response"].clone(),
+            };
+            pick_output_url(&result["resultUrls"], preferred)
+                .or_else(|| pick_output_url(&result, preferred))
+        }
         // A path set by the workflow wins. Otherwise images[0].url, and failing
         // that any file in the result (video, audio and 3D models put theirs
         // under other keys), preferring the kind the workflow makes.
@@ -485,6 +555,7 @@ mod tests {
             output_path: None,
             asset_type: "image".into(),
             slot: None,
+            collected: false,
         }
     }
 
@@ -512,7 +583,7 @@ mod tests {
             ),
             (
                 RemoteProvider::Kie,
-                r#"{"data":{"status":"completed","result":{"url":"BASE/out.png"}}}"#,
+                r#"{"code":200,"msg":"success","data":{"state":"success","resultJson":"{\"resultUrls\":[\"BASE/out.png\"]}"}}"#,
                 None,
             ),
         ] {
@@ -526,7 +597,13 @@ mod tests {
             let (ctx, dir) = context(5_000).await;
             let (asset, left) = run(&ctx, job(provider, &base)).await;
             assert_eq!(asset.unwrap().generation_id, "gen_1", "{provider:?}");
-            assert!(left.is_empty(), "{provider:?} kept a finished job");
+            // Kept until the caller has stored the asset.
+            assert!(left[0].collected, "{provider:?} forgot an unsaved result");
+            remote_job_store::forget_collected(&ctx.db, "gen_1")
+                .await
+                .unwrap();
+            let left = remote_job_store::for_generation(&ctx.db, "gen_1").await;
+            assert!(left.unwrap().is_empty(), "{provider:?} kept a stored job");
             std::fs::remove_dir_all(dir).unwrap();
         }
     }
@@ -565,6 +642,23 @@ mod tests {
                 vec![Some((404, "".into()))],
                 "no longer",
             ),
+            (
+                RemoteProvider::Kie,
+                vec![ok(r#"{"code":422,"msg":"recordInfo is null","data":null}"#)],
+                "no longer",
+            ),
+            (
+                RemoteProvider::Kie,
+                vec![ok(
+                    r#"{"code":200,"data":{"state":"fail","failCode":"500","failMsg":"bad prompt"}}"#,
+                )],
+                "bad prompt",
+            ),
+            (
+                RemoteProvider::Kie,
+                vec![ok(r#"{"code":501,"msg":"Generation Failed"}"#)],
+                "Generation Failed",
+            ),
         ] {
             let (base, _) = server(replies).await;
             let (ctx, dir) = context(5_000).await;
@@ -584,6 +678,67 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(left.len(), 1);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn kie_problems_that_are_not_about_the_task_keep_it() {
+        for body in [
+            r#"{"code":200,"data":{"state":"waiting"}}"#,
+            r#"{"code":200,"data":{"state":"generating"}}"#,
+            r#"{"code":401,"msg":"Unauthorized"}"#,
+            r#"{"code":429,"msg":"Rate limited"}"#,
+            r#"{"code":455,"msg":"Maintenance"}"#,
+            r#"{"code":500,"msg":"Server error"}"#,
+        ] {
+            for status in [200, 455] {
+                let (base, _) = server(vec![Some((status, body.into()))]).await;
+                let (ctx, dir) = context(20).await;
+                let (result, left) = run(&ctx, job(RemoteProvider::Kie, &base)).await;
+                assert!(result.is_err(), "{body}");
+                assert_eq!(left.len(), 1, "lost a paid task after {status} {body}");
+                std::fs::remove_dir_all(dir).unwrap();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_server_error_while_downloading_keeps_the_job() {
+        let (base, _) = server(vec![
+            ok(r#"{"status":"succeeded","output":["BASE/out.png"]}"#),
+            Some((503, "busy".into())),
+        ])
+        .await;
+        let (ctx, dir) = context(5_000).await;
+        let (result, left) = run(&ctx, job(RemoteProvider::Replicate, &base)).await;
+        assert!(matches!(result, Err(AppError::Http(_))));
+        assert_eq!(left.len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn kie_results_are_found_in_every_documented_shape() {
+        let kie = job(RemoteProvider::Kie, "https://x");
+        for (task, expected) in [
+            (
+                serde_json::json!({"resultJson": r#"{"lastFrameUrl":["https://x/last.png"],"resultUrls":["https://x/v.mp4"]}"#}),
+                Some("https://x/v.mp4"),
+            ),
+            (
+                serde_json::json!({"resultJson": "", "response": {"resultUrls": ["https://x/i.png"]}}),
+                Some("https://x/i.png"),
+            ),
+            (
+                serde_json::json!({"resultJson": r#"{"resultObject":{"mask_urls":["https://x/m.png"]}}"#}),
+                Some("https://x/m.png"),
+            ),
+            (
+                serde_json::json!({"resultJson": r#"{"resultObject":{"subject_status":1}}"#}),
+                None,
+            ),
+        ] {
+            let data = serde_json::json!({ "data": task });
+            assert_eq!(output_url(&kie, &data, &[]).as_deref(), expected);
+        }
     }
 
     async fn wait_for(seen: &Arc<Mutex<Vec<String>>>, line: &str) {
