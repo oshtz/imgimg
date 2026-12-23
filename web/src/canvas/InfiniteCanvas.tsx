@@ -23,6 +23,40 @@ import { useGridSceneFunc, useDropTargetSceneFunc, useSnapGuideSceneFunc } from 
 import { useCanvasDrag } from "./infinite/useCanvasDrag";
 import { useSpaceKey, useCanvasInteractions } from "./infinite/useCanvasInteractions";
 import type { Props } from "./infinite/types";
+import type { CanvasNode } from "./types";
+
+/**
+ * Resize handles for the selected nodes. A component of its own, after the nodes
+ * in the same layer: its effect then runs once their groups are registered, both
+ * when it appears again after another tool and when a node scrolls back into view.
+ */
+function SelectionTransformer({ transformerRef, groupRefs, selectedIds, lockedIds, visibleNodes, ...config }: {
+  transformerRef: React.RefObject<Konva.Transformer>;
+  groupRefs: { readonly current: Map<string, Konva.Group> };
+  selectedIds: Set<string>;
+  lockedIds: Set<string>;
+  visibleNodes: CanvasNode[];
+} & React.ComponentProps<typeof Transformer>) {
+  useEffect(() => {
+    const transformer = transformerRef.current;
+    if (!transformer) return;
+    const groups: Konva.Group[] = [];
+    for (const id of selectedIds) {
+      const group = lockedIds.has(id) ? undefined : groupRefs.current.get(id);
+      if (group) groups.push(group);
+    }
+    // Setting the same groups again would interrupt a resize in progress.
+    const attached = transformer.nodes();
+    if (attached.length === groups.length && groups.every((group, index) => attached[index] === group)) {
+      // A note takes its new size after the handles last moved: catch up.
+      if (!transformer.isTransforming()) transformer.forceUpdate();
+      return;
+    }
+    transformer.nodes(groups);
+    transformer.getLayer()?.batchDraw();
+  }, [transformerRef, groupRefs, selectedIds, lockedIds, visibleNodes]);
+  return <Transformer ref={transformerRef} {...config} />;
+}
 
 export function InfiniteCanvas({ width, height, apiBaseUrl, locked = false, onContextMenu, onEmptyContextMenu, onEmptyDblClick, onNodeDblClick, editingNodeId, onDragDelta, onStageRef, drawColor = "#1e293b", drawWidth = 3, onConnectorSelect, selectedConnectorId, playingNodeId, orbitingNodeId }: Props) {
   const { state, dispatch } = useCanvas();
@@ -54,7 +88,7 @@ export function InfiniteCanvas({ width, height, apiBaseUrl, locked = false, onCo
   // Space-to-pan keyboard hook
   const spaceHeld = useSpaceKey();
 
-  // Attach shared Transformer to selected nodes.
+  // Locked nodes get no resize handles.
   const lockedNodeIds = useMemo(() => {
     const set = new Set<string>();
     for (const n of state.nodes) {
@@ -62,18 +96,6 @@ export function InfiniteCanvas({ width, height, apiBaseUrl, locked = false, onCo
     }
     return set;
   }, [state.nodes]);
-
-  useEffect(() => {
-    if (!trRef.current) return;
-    const selectedGroups: Konva.Group[] = [];
-    for (const id of state.selectedNodeIds) {
-      if (lockedNodeIds.has(id)) continue;
-      const g = groupRefs.current.get(id);
-      if (g) selectedGroups.push(g);
-    }
-    trRef.current.nodes(selectedGroups);
-    trRef.current.getLayer()?.batchDraw();
-  }, [state.selectedNodeIds, lockedNodeIds]);
 
   // Group ref registration callback
   const handleGroupRef = useCallback((id: string, ref: Konva.Group | null) => {
@@ -181,6 +203,9 @@ export function InfiniteCanvas({ width, height, apiBaseUrl, locked = false, onCo
     for (const group of nodes) {
       const scaleX = group.scaleX();
       const scaleY = group.scaleY();
+      // Notes and frames took their size during the drag. The one in state may
+      // not be drawn yet, so do not write an older one over it.
+      if (scaleX === 1 && scaleY === 1) continue;
       const nodeId = [...groupRefs.current.entries()].find(([, g]) => g === group)?.[0];
       if (!nodeId) continue;
       const canvasNode = state.nodes.find((n) => n.id === nodeId);
@@ -198,6 +223,8 @@ export function InfiniteCanvas({ width, height, apiBaseUrl, locked = false, onCo
         },
       });
     }
+    // During a drag the handles are placed before the node's new size is drawn.
+    tr.forceUpdate();
   }, [state.nodes, dispatch]);
 
   // ─── Render ─────────────────────────────────────────────────────────────
@@ -464,8 +491,12 @@ export function InfiniteCanvas({ width, height, apiBaseUrl, locked = false, onCo
 
         {/* Shared Transformer for all selected nodes */}
         {state.selectedNodeIds.size > 0 && state.editMode === "select" && (
-          <Transformer
-            ref={trRef}
+          <SelectionTransformer
+            transformerRef={trRef}
+            groupRefs={groupRefs}
+            selectedIds={state.selectedNodeIds}
+            lockedIds={lockedNodeIds}
+            visibleNodes={visibleNodes}
             rotateEnabled={false}
             borderStroke="#52525b"
             borderStrokeWidth={1}

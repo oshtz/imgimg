@@ -220,6 +220,7 @@ test("postJson talks to a real local server with the token and no Origin header"
     assert.equal(seen[0].headers["content-type"], "application/json");
     assert.equal(seen[0].headers.host, `127.0.0.1:${server.address().port}`);
     assert.equal(seen[0].headers.origin, undefined);
+    assert.equal(seen[0].headers.connection, "close");
     assert.equal(seen[0].body.method, "ping");
 
     await assert.rejects(postJson({ url, token: "bad" }, { jsonrpc: "2.0", id: 2, method: "ping" }), /refused the token/);
