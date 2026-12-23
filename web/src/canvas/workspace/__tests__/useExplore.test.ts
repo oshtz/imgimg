@@ -471,13 +471,13 @@ describe("useExplore", () => {
       vi.useRealTimers();
     });
 
-    it("handles non-Error throw in mutate mode per-variant", async () => {
+    it("shows why the backend refused a variant in mutate mode", async () => {
       vi.useFakeTimers();
       const params = makeParams();
       mockedGeneratePromptVariants.mockResolvedValue({
         variants: ["variant 1"],
       });
-      mockedCreateGeneration.mockRejectedValue(42);
+      mockedCreateGeneration.mockRejectedValue({ error: "Out of credit", kind: "provider" });
 
       const { result } = renderHook(() => useExplore(params));
 
@@ -493,7 +493,7 @@ describe("useExplore", () => {
         ([a]: any) => a.type === "UPDATE_NODE" && a.updates?.loadingStatus === "failed"
       );
       expect(failCalls).toHaveLength(1);
-      expect(failCalls[0][0].updates.loadingLabel).toContain("42");
+      expect(failCalls[0][0].updates.loadingLabel).toContain("Out of credit");
 
       vi.advanceTimersByTime(5000);
       vi.useRealTimers();

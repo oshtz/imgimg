@@ -1,4 +1,5 @@
 import { useCallback } from "react";
+import { extractError } from "../../utils/extractError";
 import type { CanvasNode } from "../types";
 import type { Generation } from "../../types";
 import type { ApiBaseUrl, WorkflowSummary } from "../../api";
@@ -126,7 +127,7 @@ export function useExplore({
             id: skelId,
             updates: {
               loadingStatus: "failed",
-              loadingLabel: `Failed: ${err instanceof Error ? err.message : String(err)}`,
+              loadingLabel: `Failed: ${extractError(err, "could not start")}`,
             },
           });
           setTimeout(() => {
@@ -247,7 +248,7 @@ export function useExplore({
               id: skelId,
               updates: {
                 loadingStatus: "failed",
-                loadingLabel: `Failed: ${err instanceof Error ? err.message : String(err)}`,
+                loadingLabel: `Failed: ${extractError(err, "could not start")}`,
               },
             });
             setTimeout(() => {
