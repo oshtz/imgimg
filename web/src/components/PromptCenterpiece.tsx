@@ -197,6 +197,13 @@ export function PromptCenterpiece(props: {
   const isDisabled = props.disabled || isEnhancing;
 
   const maxImageInputs = Math.max(1, props.maxImageInputs ?? 1);
+  // Audio shares the list with images and video, but has its own slot.
+  const { state: barState, onStateChange } = props;
+  const imageInputs = useMemo(() => barState.imageInputs.filter((i) => i.mediaType !== "audio"), [barState.imageInputs]);
+  const audioInputs = useMemo(() => barState.imageInputs.filter((i) => i.mediaType === "audio"), [barState.imageInputs]);
+  const setImageInputs = useCallback((next: ImageInput[]) => {
+    onStateChange({ ...barState, imageInputs: [...next, ...audioInputs] });
+  }, [barState, onStateChange, audioInputs]);
 
   const readMediaFile = useCallback((file: File) => {
     const isImage = file.type.startsWith("image/");
@@ -222,7 +229,7 @@ export function PromptCenterpiece(props: {
   const acceptsVideo = Boolean(props.supportsVideoInput);
   const addImageFiles = useCallback((files: File[]) => {
     if (!props.supportsImageInput || isDisabled) return;
-    const remainingSlots = maxImageInputs - props.state.imageInputs.length;
+    const remainingSlots = maxImageInputs - imageInputs.length;
     if (remainingSlots <= 0) return;
     const mediaFiles = files.filter((file) =>
       file.type.startsWith("image/") || (acceptsVideo && file.type.startsWith("video/"))
@@ -231,12 +238,9 @@ export function PromptCenterpiece(props: {
     Promise.all(mediaFiles.map((file) => readMediaFile(file))).then((nextInputs) => {
       const validInputs = nextInputs.filter((input): input is ImageInput => Boolean(input));
       if (validInputs.length === 0) return;
-      props.onStateChange({
-        ...props.state,
-        imageInputs: [...props.state.imageInputs, ...validInputs]
-      });
+      setImageInputs([...imageInputs, ...validInputs]);
     });
-  }, [props.supportsImageInput, acceptsVideo, isDisabled, maxImageInputs, props.state, props.onStateChange, readMediaFile]);
+  }, [props.supportsImageInput, acceptsVideo, isDisabled, maxImageInputs, imageInputs, setImageInputs, readMediaFile]);
 
   const handlePaste = useCallback((e: ClipboardEvent) => {
     if (!props.supportsImageInput) return;
@@ -268,60 +272,51 @@ export function PromptCenterpiece(props: {
   }, []);
 
   const clearImageInputs = useCallback(() => {
-    props.onStateChange({ ...props.state, imageInputs: [] });
+    setImageInputs([]);
     if (fileInputRef.current) fileInputRef.current.value = "";
     if (lastFrameFileInputRef.current) lastFrameFileInputRef.current.value = "";
-    if (audioFileInputRef.current) audioFileInputRef.current.value = "";
-  }, [props.state, props.onStateChange]);
+  }, [setImageInputs]);
 
   const setLastFrameImage = useCallback((file: File) => {
     if (!file.type.startsWith("image/")) return;
     readMediaFile(file).then((input) => {
       if (!input) return;
-      const current = [...props.state.imageInputs];
-      if (current.length === 0) return;
-      current[1] = input;
-      props.onStateChange({ ...props.state, imageInputs: current });
+      if (imageInputs.length === 0) return;
+      setImageInputs([imageInputs[0], input]);
     });
-  }, [props.state, props.onStateChange, readMediaFile]);
+  }, [imageInputs, setImageInputs, readMediaFile]);
 
   const clearLastFrameImage = useCallback(() => {
-    const current = [...props.state.imageInputs];
-    if (current.length > 1) {
-      current.splice(1, 1);
-      props.onStateChange({ ...props.state, imageInputs: current });
-    }
+    if (imageInputs.length > 1) setImageInputs(imageInputs.slice(0, 1));
     if (lastFrameFileInputRef.current) lastFrameFileInputRef.current.value = "";
-  }, [props.state, props.onStateChange]);
+  }, [imageInputs, setImageInputs]);
 
   const addAudioFile = useCallback((file: File) => {
     if (!file.type.startsWith("audio/")) return;
     readMediaFile(file).then((input) => {
       if (!input) return;
-      const nonAudio = props.state.imageInputs.filter((i) => i.mediaType !== "audio");
-      props.onStateChange({ ...props.state, imageInputs: [...nonAudio, input] });
+      onStateChange({ ...barState, imageInputs: [...imageInputs, input] });
     });
-  }, [props.state, props.onStateChange, readMediaFile]);
+  }, [barState, onStateChange, imageInputs, readMediaFile]);
 
   const clearAudioInput = useCallback(() => {
-    const nonAudio = props.state.imageInputs.filter((i) => i.mediaType !== "audio");
-    props.onStateChange({ ...props.state, imageInputs: nonAudio });
+    onStateChange({ ...barState, imageInputs });
     if (audioFileInputRef.current) audioFileInputRef.current.value = "";
-  }, [props.state, props.onStateChange]);
+  }, [barState, onStateChange, imageInputs]);
 
   const removeImageAt = useCallback((index: number) => {
     if (props.lastFrameImage && index === 0) {
-      props.onStateChange({ ...props.state, imageInputs: [] });
+      setImageInputs([]);
       if (fileInputRef.current) fileInputRef.current.value = "";
       if (lastFrameFileInputRef.current) lastFrameFileInputRef.current.value = "";
       return;
     }
-    const nextInputs = props.state.imageInputs.filter((_, i) => i !== index);
-    props.onStateChange({ ...props.state, imageInputs: nextInputs });
+    const nextInputs = imageInputs.filter((_, i) => i !== index);
+    setImageInputs(nextInputs);
     if (nextInputs.length === 0 && fileInputRef.current) {
       fileInputRef.current.value = "";
     }
-  }, [props.state, props.onStateChange, props.lastFrameImage]);
+  }, [imageInputs, setImageInputs, props.lastFrameImage]);
 
   useEffect(() => {
     document.addEventListener("paste", handlePaste);
@@ -610,9 +605,6 @@ export function PromptCenterpiece(props: {
   const enhanceActive = props.state.enhancePrompt;
   const removeBackgroundsActive = props.state.removeItemBackgrounds;
   const canRevert = Boolean(props.originalPrompt && props.onRevertPrompt);
-  const allInputs = props.state.imageInputs;
-  const imageInputs = allInputs.filter((i) => i.mediaType !== "audio");
-  const audioInputs = allInputs.filter((i) => i.mediaType === "audio");
   const hasAudioInput = audioInputs.length > 0;
   const isMultiImage = maxImageInputs > 1;
   const canAddMoreImages = imageInputs.length < maxImageInputs;
@@ -621,9 +613,9 @@ export function PromptCenterpiece(props: {
 
   useEffect(() => {
     if (imageInputs.length > maxImageInputs) {
-      props.onStateChange({ ...props.state, imageInputs: imageInputs.slice(0, maxImageInputs) });
+      setImageInputs(imageInputs.slice(0, maxImageInputs));
     }
-  }, [imageInputs, maxImageInputs, props.state, props.onStateChange]);
+  }, [imageInputs, maxImageInputs, setImageInputs]);
 
   function autoSize() {
     const el = textAreaRef.current;
@@ -879,6 +871,8 @@ export function PromptCenterpiece(props: {
                     queueMicrotask(autoSize);
                   }}
                   onKeyDown={(e) => {
+                    // An input method is using this key, e.g. Enter to confirm Japanese text.
+                    if (e.nativeEvent.isComposing) return;
                     if (tagOpen) {
                       if (e.key === "Escape") {
                         e.preventDefault();
@@ -1016,6 +1010,7 @@ export function PromptCenterpiece(props: {
                   onBlur={() => {
                     setTagOpen(false);
                     setPromptTagOpen(false);
+                    setPresetTagOpen(false);
                   }}
                   placeholder={
                     props.promptRequired === false

@@ -84,3 +84,15 @@ jobs:
       - run: npm run test:cli
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --lib --tests -- -D warnings
       - run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+      # Keep the installer the release build needs in the cache. The vendor's
+      # site being down or refusing us is no reason to fail the tests.
+      - uses: actions/cache@v4
+        if: runner.os == 'Windows'
+        with:
+          path: ${{ runner.temp }}/enigmavb-setup.exe
+          key: enigma-${{ hashFiles('scripts/get-enigma.ps1') }}
+      - name: Get pinned Enigma Virtual Box
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: ./scripts/get-enigma.ps1 -Path (Join-Path $env:RUNNER_TEMP 'enigmavb-setup.exe')

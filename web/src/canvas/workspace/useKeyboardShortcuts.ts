@@ -52,7 +52,7 @@ export function useKeyboardShortcuts({
       }
       if ((e.metaKey || e.ctrlKey) && e.key === "a") {
         e.preventDefault();
-        dispatch({ type: "SELECT_NODES", ids: nodes.map((n) => n.id) });
+        dispatch({ type: "SELECT_NODES", ids: nodes.filter((n) => !n.hidden).map((n) => n.id) });
       }
       // Copy selected nodes (Ctrl+C)
       if ((e.metaKey || e.ctrlKey) && e.key === "c" && selectedNodeIds.size > 0) {

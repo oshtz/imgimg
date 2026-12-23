@@ -1,4 +1,4 @@
-import { TbCube, TbEye, TbEyeOff, TbLock, TbLockOpen, TbMusic, TbPhoto, TbNote, TbFrame, TbShape, TbVideo, TbX } from "react-icons/tb";
+import { TbCube, TbEye, TbEyeOff, TbLock, TbLockOpen, TbMusic, TbPhoto, TbNote, TbFrame, TbPencil, TbShape, TbVideo, TbX } from "react-icons/tb";
 import { useCanvas } from "./CanvasProvider";
 import type { CanvasNode } from "./types";
 
@@ -10,12 +10,14 @@ const NODE_TYPE_ICONS: Record<string, React.ComponentType<{ size: number }>> = {
   text: TbNote,
   frame: TbFrame,
   shape: TbShape,
+  drawing: TbPencil,
 };
 
 function nodeLabel(n: CanvasNode): string {
   if (n.type === "frame") return n.title || "Frame";
   if (n.type === "text") return n.text?.slice(0, 30) || "Sticky Note";
   if (n.type === "shape") return n.shapeKind ?? "Shape";
+  if (n.type === "drawing") return "Drawing";
   if ((n.type === "audio" || n.type === "mesh") && n.title) return n.title.slice(0, 30);
   if (n.caption) return n.caption.slice(0, 30);
   if (n.prompt) return n.prompt.length > 30 ? n.prompt.slice(0, 30) + "..." : n.prompt;

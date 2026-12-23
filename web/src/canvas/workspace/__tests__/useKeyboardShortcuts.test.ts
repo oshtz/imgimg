@@ -213,8 +213,8 @@ describe("useKeyboardShortcuts", () => {
     expect(setContextMenu).toHaveBeenCalledWith(null);
   });
 
-  it("Ctrl+A selects all nodes", () => {
-    const nodes = [makeNode({ id: "a" }), makeNode({ id: "b" })];
+  it("Ctrl+A selects all nodes but the hidden ones", () => {
+    const nodes = [makeNode({ id: "a" }), makeNode({ id: "b" }), makeNode({ id: "c", hidden: true })];
     const { dispatch } = setup({ nodes });
 
     fire("a", { ctrlKey: true });

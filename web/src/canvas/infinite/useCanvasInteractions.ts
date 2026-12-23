@@ -217,7 +217,7 @@ export function useCanvasInteractions(
           let hoverNodeId: string | null = null;
           const dragSrc = connectDragSource.current;
           for (const n of stateRef.current.nodes) {
-            if (dragSrc && n.id === dragSrc) continue;
+            if (n.hidden || (dragSrc && n.id === dragSrc)) continue;
             if (world.x >= n.x && world.x <= n.x + n.width && world.y >= n.y && world.y <= n.y + n.height) {
               hoverNodeId = n.id;
             }
@@ -258,7 +258,7 @@ export function useCanvasInteractions(
         for (const n of s.nodes) {
           const cx = n.x + n.width / 2;
           const cy = n.y + n.height / 2;
-          if (pointInPolygon(cx, cy, pts)) hitIds.push(n.id);
+          if (!n.hidden && pointInPolygon(cx, cy, pts)) hitIds.push(n.id);
         }
         if (e.evt.shiftKey || e.evt.metaKey || e.evt.ctrlKey) {
           const merged = new Set(s.selectedNodeIds);
@@ -330,7 +330,7 @@ export function useCanvasInteractions(
           const world = { x: (sx - vp.x) / vp.scale, y: (sy - vp.y) / vp.scale };
           let targetNodeId: string | null = null;
           for (const n of stateRef.current.nodes) {
-            if (n.id === connectDragSource.current) continue;
+            if (n.hidden || n.id === connectDragSource.current) continue;
             if (world.x >= n.x && world.x <= n.x + n.width && world.y >= n.y && world.y <= n.y + n.height) {
               targetNodeId = n.id;
             }
@@ -371,7 +371,7 @@ export function useCanvasInteractions(
         const marqH = maxY - minY;
 
         if (marqW > 5 || marqH > 5) {
-          const intersecting = state.nodes.filter((n) =>
+          const intersecting = state.nodes.filter((n) => !n.hidden &&
             n.x < maxX && n.x + n.width > minX &&
             n.y < maxY && n.y + n.height > minY
           );

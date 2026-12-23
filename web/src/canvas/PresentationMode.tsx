@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { TbX, TbArrowLeft, TbArrowRight } from "react-icons/tb";
 import { useCanvas } from "./CanvasProvider";
 
@@ -10,7 +10,7 @@ type Props = {
 
 export function PresentationMode({ onExit, containerWidth, containerHeight }: Props) {
   const { state, dispatch } = useCanvas();
-  const [slideIndex, setSlideIndex] = useState(0);
+  const [requestedSlide, setRequestedSlide] = useState(0);
 
   // Collect frames sorted left-to-right, top-to-bottom
   const frames = useMemo(() => {
@@ -24,31 +24,25 @@ export function PresentationMode({ onExit, containerWidth, containerHeight }: Pr
   }, [state.nodes]);
 
   const slideCount = frames.length;
+  const slideIndex = Math.max(0, Math.min(requestedSlide, slideCount - 1));
   const currentFrame = frames[slideIndex];
+  const goTo = setRequestedSlide;
 
-  // Navigate to current frame
-  const goTo = useCallback(
-    (index: number) => {
-      const frame = frames[index];
-      if (!frame) return;
-      const w = containerWidth || window.innerWidth;
-      const h = containerHeight || window.innerHeight;
-      const pad = 40;
-      const scaleX = (w - pad * 2) / frame.width;
-      const scaleY = (h - pad * 2) / frame.height;
-      const fitScale = Math.min(scaleX, scaleY, 2);
-      const cx = (w - frame.width * fitScale) / 2 - frame.x * fitScale;
-      const cy = (h - frame.height * fitScale) / 2 - frame.y * fitScale;
-      dispatch({ type: "SET_VIEWPORT", viewport: { x: cx, y: cy, scale: fitScale } });
-      setSlideIndex(index);
-    },
-    [frames, dispatch, containerWidth, containerHeight]
-  );
-
-  // Start on first frame
+  // Show the current frame. Depends on where the frame is and not on the frame
+  // object, so other changes to the board leave the view alone.
+  const { x, y, width, height } = currentFrame ?? { x: 0, y: 0, width: 0, height: 0 };
   useEffect(() => {
-    if (frames.length > 0) goTo(0);
-  }, [frames.length, goTo]);
+    if (width <= 0 || height <= 0) return;
+    const w = containerWidth || window.innerWidth;
+    const h = containerHeight || window.innerHeight;
+    const pad = 40;
+    const scaleX = (w - pad * 2) / width;
+    const scaleY = (h - pad * 2) / height;
+    const fitScale = Math.min(scaleX, scaleY, 2);
+    const cx = (w - width * fitScale) / 2 - x * fitScale;
+    const cy = (h - height * fitScale) / 2 - y * fitScale;
+    dispatch({ type: "SET_VIEWPORT", viewport: { x: cx, y: cy, scale: fitScale } });
+  }, [x, y, width, height, containerWidth, containerHeight, dispatch]);
 
   // Keyboard navigation
   useEffect(() => {
