@@ -1,7 +1,7 @@
 {
   "name": "imgimg-web",
   "private": true,
-  "version": "0.5.2",
+  "version": "0.5.3",
   "license": "MIT",
   "engines": {
     "node": ">=24.0.0"
@@ -11,7 +11,7 @@
     "dev": "vite",
     "build": "tsc -p tsconfig.json --noEmit && vite build",
     "preview": "vite preview",
-    "lint": "eslint . --max-warnings 46",
+    "lint": "eslint . --max-warnings 44",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "test:watch": "vitest"

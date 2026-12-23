@@ -25,7 +25,7 @@ export default defineConfig({
       // Separate minimums, so well-tested logic cannot hide untested components.
       thresholds: {
         "src/**/*.ts": { statements: 79, branches: 70, functions: 74, lines: 81 },
-        "src/**/*.tsx": { statements: 31, branches: 30, functions: 29, lines: 32 },
+        "src/**/*.tsx": { statements: 42, branches: 38, functions: 37, lines: 44 },
       },
     }
   }

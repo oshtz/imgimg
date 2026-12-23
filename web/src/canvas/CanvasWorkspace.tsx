@@ -97,6 +97,10 @@ function CanvasWorkspaceInner({
   useEffect(() => {
     try { localStorage.setItem(CHAT_OPEN_KEY, String(chatOpen)); } catch { /* lasts for this session only */ }
   }, [chatOpen]);
+  // Once opened, the panel is only hidden: the agent may still be working, and a
+  // message may be half written.
+  const chatUsed = useRef(chatOpen);
+  if (chatOpen) chatUsed.current = true;
   const [composerHeight, setComposerHeight] = useState(0);
   const [layersOpen, setLayersOpen] = useState(false);
   // Off until asked for, from the board menu or the command palette.
@@ -200,7 +204,8 @@ function CanvasWorkspaceInner({
   // Keep the floating pieces off each other: the prompt bar centres in what is
   // visible, and the bottom-left corner (zoom, then minimap or layers above it)
   // moves up when the bar leaves no room beside it.
-  const composerShown = !loading && state.editMode !== "inpaint" && state.editMode !== "outpaint" && state.editMode !== "crop";
+  const editingItem = state.editMode === "crop" || state.editMode === "inpaint" || state.editMode === "outpaint";
+  const composerShown = !loading && !editingItem;
   const leftInset = libraryOpen ? LIBRARY_WIDTH : 0;
   const sidePadding = composerSidePadding(chatOpen);
   const cornerLeft = leftInset + 16;
@@ -380,6 +385,12 @@ function CanvasWorkspaceInner({
   }, [selectedNodes, state.selectedNodeIds]);
   const singleSelectedNode = selectedNodes.length === 1 ? selectedNodes[0] : null;
 
+  // Cropping, inpainting and outpainting work on one item. If it is deleted or
+  // the selection changes, end them: the board stays locked until they end.
+  useEffect(() => {
+    if (editingItem && !singleSelectedNode) dispatch({ type: "SET_EDIT_MODE", mode: "select" });
+  }, [editingItem, singleSelectedNode, dispatch]);
+
   // ─── Export as a shareable page or PDF ────────────────────────────────────
   const handleExport = useCallback(
     async (format: "html" | "pdf") => {
@@ -401,7 +412,7 @@ function CanvasWorkspaceInner({
         }
       } catch (err) {
         setNotice(null);
-        setActionError(err instanceof Error ? `Export failed: ${err.message}` : "Export failed.");
+        setActionError(`Export failed: ${extractError(err, "unknown error")}`);
       }
     },
     [apiBaseUrl, state.nodes, state.selectedNodeIds, boardName],
@@ -1266,8 +1277,8 @@ function CanvasWorkspaceInner({
       />
 
       {/* Chat panel (floating overlay) */}
-      {chatOpen && (
-        <div ref={chatWrapperRef} className="pointer-events-none absolute inset-y-0 right-0 z-20 flex pb-3 pr-3 pt-14">
+      {chatUsed.current && (
+        <div ref={chatWrapperRef} className="pointer-events-none absolute inset-y-0 right-0 z-20 flex pb-3 pr-3 pt-14" style={{ visibility: chatOpen ? undefined : "hidden" }}>
           <ChatPanel
             apiBaseUrl={apiBaseUrl}
             canvasWorkflowId={activeWorkflowId}

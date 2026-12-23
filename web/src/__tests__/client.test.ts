@@ -1948,6 +1948,14 @@ describe("streamCanvasChat", () => {
     expect(combined).not.toContain("ignored");
   });
 
+  it("passes on why the backend refused", async () => {
+    mockTauri.canvasChat.mockRejectedValueOnce({ error: "No API key", kind: "config" });
+    const reader = await callStreamAndGetReader();
+    const { value } = await reader.read();
+    expect(new TextDecoder().decode(value)).toBe('data:{"message":"No API key"}\n\n');
+    expect((await reader.read()).done).toBe(true);
+  });
+
   it("cancels the backend request and removes the listener when the stream is cancelled", async () => {
     const reader = await callStreamAndGetReader();
 

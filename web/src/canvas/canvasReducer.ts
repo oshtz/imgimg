@@ -722,6 +722,12 @@ export const initialUndoableState: UndoableCanvasState = {
   future: [],
 };
 
+/** What undo and redo leave alone. */
+function keepConversation(present: CanvasState): Partial<CanvasState> {
+  const { viewport, chatMessages, activeThreadId, chatWorkflowId, activeEngine, selectedProviderModelId, pinnedModelIds, pinnedWorkflowIds } = present;
+  return { viewport, chatMessages, activeThreadId, chatWorkflowId, activeEngine, selectedProviderModelId, pinnedModelIds, pinnedWorkflowIds };
+}
+
 /**
  * Wraps the base canvasReducer with undo/redo history.
  * Only destructive canvas-node actions push onto the undo stack.
@@ -734,9 +740,12 @@ export function undoableCanvasReducer(
   if (action.type === "UNDO") {
     if (state.past.length === 0) return state;
     const previous = state.past[state.past.length - 1];
+    // Clearing the board clears the conversation with it, so undo brings both back.
+    const cleared = state.present.nodes.length === 0 && state.present.chatMessages.length === 0;
+    const { chatMessages, activeThreadId } = cleared ? previous : state.present;
     return {
       past: state.past.slice(0, -1),
-      present: { ...previous, viewport: state.present.viewport, selectedNodeIds: new Set(), editMode: "select" },
+      present: { ...previous, ...keepConversation(state.present), chatMessages, activeThreadId, selectedNodeIds: new Set(), editMode: "select" },
       future: [state.present, ...state.future],
     };
   }
@@ -746,7 +755,7 @@ export function undoableCanvasReducer(
     const next = state.future[0];
     return {
       past: [...state.past, state.present],
-      present: { ...next, viewport: state.present.viewport, selectedNodeIds: new Set(), editMode: "select" },
+      present: { ...next, ...keepConversation(state.present), selectedNodeIds: new Set(), editMode: "select" },
       future: state.future.slice(1),
     };
   }

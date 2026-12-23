@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { extractError } from "../utils/extractError";
 import { TbSend, TbX, TbLoader2, TbWand, TbMessagePlus, TbPlayerStop, TbAdjustmentsHorizontal, TbCube, TbRoute, TbHistory, TbTrash } from "react-icons/tb";
 import { useCanvas } from "./CanvasProvider";
+import { canvasReducer, type CanvasAction } from "./canvasReducer";
 import { streamCanvasChat, createGeneration } from "../client";
 import * as tauri from "../tauri-api";
 import type { ApiBaseUrl, DiscoveredModel, WorkflowSummary, CanvasChatMessage as ApiChatMessage, CanvasNodeSummary } from "../api";
@@ -17,7 +19,7 @@ import { MessageBubble } from "./chat/MessageBubble";
 import { LoRaPicker } from "./chat/LoRaPicker";
 import { WorkflowPicker } from "./chat/WorkflowPicker";
 import { ConfirmDialog } from "../components/admin/ConfirmDialog";
-import { buildGenerateImageRequest, validateCanvasAgentToolArgs } from "./agentTools";
+import { buildGenerateImageRequest, GENERATION_TOOL_NAMES, validateCanvasAgentToolArgs } from "./agentTools";
 import { attachImages, hasImages, stripImages, visionCandidates, VISION_MAX_EDGE } from "./agentVision";
 import { downscaledDataUrl, nodeImageDataUrl } from "./gen/referenceImages";
 import type { RunRequest } from "./gen/runPlan";
@@ -83,7 +85,6 @@ export function ChatPanel({
   const [inputText, setInputText] = useState("");
   const [threadListOpen, setThreadListOpen] = useState(false);
   const [threads, setThreads] = useState<{ id: string; title: string; updatedAt: string }[]>([]);
-  const threadSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [loraPickerOpen, setLoraPickerOpen] = useState(false);
   const [workflowPickerOpen, setWorkflowPickerOpen] = useState(false);
   const [streaming, setStreaming] = useState(false);
@@ -95,6 +96,15 @@ export function ChatPanel({
   const abortRef = useRef<AbortController | null>(null);
   const streamReaderRef = useRef<ReadableStreamDefaultReader<Uint8Array> | null>(null);
   const loopIterationRef = useRef(0);
+  // One reply can make several board changes before React renders any of them.
+  // Each needs to see the ones before it, or new items land on top of each other.
+  const boardRef = useRef(state);
+  boardRef.current = state;
+  // Replies the agent gave, or the user answered, since this panel opened. Only
+  // these are followed up, so opening an old conversation never starts work.
+  const liveMessageIds = useRef(new Set<string>());
+  /** First frame made by each reply; images from the same reply go into it. */
+  const frameByMessage = useRef(new Map<string, string>());
   // Map generationId → frameId for auto-parenting generated images into frames
   const pendingFrameForGenRef = useRef<Map<string, string>>(new Map());
   // Enough automatic steps to carry a brief through plan → generate → edit → arrange.
@@ -208,11 +218,17 @@ export function ChatPanel({
   }, [state.chatMessages]);
 
   // Auto-save current thread to DB (debounced)
+  const pendingThreadSave = useRef<(() => void) | null>(null);
+  const savedMessages = useRef<ChatMessage[] | null>(null);
   useEffect(() => {
-    if (!canvasId || state.chatMessages.length === 0 || streaming) return;
-    if (threadSaveTimerRef.current) clearTimeout(threadSaveTimerRef.current);
-    threadSaveTimerRef.current = setTimeout(() => {
-      const threadId = state.activeThreadId || crypto.randomUUID();
+    pendingThreadSave.current = null;
+    if (!canvasId || state.chatMessages.length === 0 || streaming || savedMessages.current === state.chatMessages) return;
+    const save = () => {
+      pendingThreadSave.current = null;
+      savedMessages.current = state.chatMessages;
+      // A board remembers its messages but not their thread. The first message's
+      // id is the same every time, so reopening a board does not save a copy.
+      const threadId = state.activeThreadId || state.chatMessages[0]!.id;
       // Derive title from first user message
       const firstUser = state.chatMessages.find((m) => m.role === "user");
       const title = firstUser?.content?.slice(0, 60) || "New Thread";
@@ -220,8 +236,10 @@ export function ChatPanel({
         dispatch({ type: "SET_ACTIVE_THREAD", threadId });
       }
       tauri.saveChatThread({ id: threadId, canvasId, title, messages: state.chatMessages as any }).catch(() => {});
-    }, 1500);
-    return () => { if (threadSaveTimerRef.current) clearTimeout(threadSaveTimerRef.current); };
+    };
+    pendingThreadSave.current = save;
+    const timer = setTimeout(save, 1500);
+    return () => clearTimeout(timer);
   }, [state.chatMessages, state.activeThreadId, canvasId, streaming, dispatch]);
 
   // Load thread list when panel opens
@@ -287,14 +305,16 @@ export function ChatPanel({
       if (m.role === "user") {
         msgs.push({ role: "user", content: m.content });
       } else if (m.role === "assistant") {
-        // Include tool calls that have been acted on (approved, rejected, completed, failed)
+        // Providers refuse a tool call that has no result, so leave out the unanswered
+        // ones and any that were cut short when the app closed.
         const toolCalls = m.toolCalls
-          ?.filter((tc) => tc.status !== "pending")
+          ?.filter((tc) => tc.status === "completed" || tc.status === "failed" || tc.status === "rejected")
           .map((tc) => ({
             id: tc.id,
             type: "function" as const,
             function: { name: tc.name, arguments: JSON.stringify(tc.arguments) },
           }));
+        if (!m.content && !toolCalls?.length) continue;
         msgs.push({
           role: "assistant",
           content: m.content || null,
@@ -342,6 +362,7 @@ export function ChatPanel({
   // Handle tool call approval — dispatches to the right handler based on tool name
   const handleApproveToolCall = useCallback(
     async (messageId: string, toolCall: ToolCallInfo, precomputedPos?: { x: number; y: number }) => {
+      liveMessageIds.current.add(messageId);
       dispatch({
         type: "UPDATE_TOOL_CALL_STATUS",
         messageId,
@@ -351,7 +372,12 @@ export function ChatPanel({
 
       const args = toolCall.arguments;
       let loadingNodeIdToRemove: string | null = null;
-      const validationContext = { workflows, nodes: state.nodes };
+      const { nodes, viewport } = boardRef.current;
+      const change = (action: CanvasAction) => {
+        boardRef.current = canvasReducer(boardRef.current, action);
+        dispatch(action);
+      };
+      const validationContext = { workflows, nodes };
 
       try {
         switch (toolCall.name) {
@@ -370,9 +396,9 @@ export function ChatPanel({
             const { workflowId, prompt, aspectRatio, modelId, providerOverrides } = request.value;
 
             const { width: skelW, height: skelH } = dimensionsFromAspectRatio(aspectRatio);
-            const pos = precomputedPos ?? findFreePosition(state.nodes, state.viewport, skelW, skelH);
+            const pos = precomputedPos ?? findFreePosition(nodes, viewport, skelW, skelH);
 
-            onLoadingNode("add", {
+            const placeholder = {
               id: pendingId,
               x: pos.x,
               y: pos.y,
@@ -383,7 +409,9 @@ export function ChatPanel({
               zIndex: 0,
               loadingStatus: "queued",
               loadingLabel: prompt.slice(0, 60),
-            } satisfies CanvasNode);
+            } satisfies CanvasNode;
+            boardRef.current = canvasReducer(boardRef.current, { type: "ADD_NODE", node: placeholder });
+            onLoadingNode("add", placeholder);
 
             const size = aspectRatio && isAspectRatio(aspectRatio) ? aspectRatioToSize(aspectRatio) : null;
 
@@ -417,11 +445,10 @@ export function ChatPanel({
             });
 
             // Check if a create_frame in the same message created a frame — auto-parent this generation's images to it
-            const msg = state.chatMessages.find((m) => m.id === messageId);
-            const frameTc = msg?.toolCalls?.find((tc) => tc.name === "create_frame" && tc.result?.nodeId);
-            if (frameTc) {
-              pendingFrameForGenRef.current.set(result.generationId, frameTc.result!.nodeId as string);
-            }
+            const frameId = frameByMessage.current.get(messageId)
+              ?? state.chatMessages.find((m) => m.id === messageId)?.toolCalls
+                ?.find((tc) => tc.name === "create_frame" && tc.result?.nodeId)?.result?.nodeId;
+            if (frameId) pendingFrameForGenRef.current.set(result.generationId, frameId);
 
             onLoadingNode("update", {
               id: pendingId,
@@ -437,7 +464,7 @@ export function ChatPanel({
             const validation = validateCanvasAgentToolArgs(toolCall.name, args, validationContext);
             if (!validation.ok) throw new Error(validation.error);
             const value = validation.value;
-            const nodeById = (id: string) => state.nodes.find((n) => n.id === id)!;
+            const nodeById = (id: string) => nodes.find((n) => n.id === id)!;
             let outcome: Awaited<ReturnType<CanvasTools["runTool"]>>;
 
             if (toolCall.name === "apply_tool") {
@@ -490,7 +517,7 @@ export function ChatPanel({
             const validation = validateCanvasAgentToolArgs(toolCall.name, args, validationContext);
             if (!validation.ok) throw new Error(validation.error);
             const existing = validation.value.node_ids as string[];
-            dispatch({ type: "REMOVE_NODES", ids: existing });
+            change({ type: "REMOVE_NODES", ids: existing });
             dispatch({
               type: "UPDATE_TOOL_CALL_STATUS",
               messageId,
@@ -507,7 +534,7 @@ export function ChatPanel({
             const moves = validation.value.moves as Array<{ node_id: string; x: number; y: number }>;
             let movedCount = 0;
             for (const move of moves) {
-              dispatch({ type: "UPDATE_NODE", id: move.node_id, updates: { x: move.x, y: move.y } });
+              change({ type: "UPDATE_NODE", id: move.node_id, updates: { x: move.x, y: move.y } });
               movedCount++;
             }
             dispatch({
@@ -529,25 +556,23 @@ export function ChatPanel({
             const noteH = 150;
             const pos = (validated.x != null && validated.y != null)
               ? { x: validated.x, y: validated.y }
-              : findFreePosition(state.nodes, state.viewport, noteW, noteH);
+              : findFreePosition(nodes, viewport, noteW, noteH);
             const noteId = crypto.randomUUID();
-            dispatch({
-              type: "ADD_NODE",
-              node: {
-                id: noteId,
-                type: "text",
-                src: "",
-                x: pos.x,
-                y: pos.y,
-                width: noteW,
-                height: noteH,
-                naturalWidth: noteW,
-                naturalHeight: noteH,
-                zIndex: state.nextZIndex ?? 1,
-                text,
-                stickyColor: validated.color as any,
-              },
-            });
+            const note: CanvasNode = {
+              id: noteId,
+              type: "text",
+              src: "",
+              x: pos.x,
+              y: pos.y,
+              width: noteW,
+              height: noteH,
+              naturalWidth: noteW,
+              naturalHeight: noteH,
+              zIndex: 0,
+              text,
+              stickyColor: validated.color as any,
+            };
+            change({ type: "ADD_NODE", node: note });
             dispatch({
               type: "UPDATE_TOOL_CALL_STATUS",
               messageId,
@@ -568,7 +593,7 @@ export function ChatPanel({
             let fx: number, fy: number, fw: number, fh: number;
 
             if (nodeIds.length > 0) {
-              const childNodes = state.nodes.filter((n) => nodeIds.includes(n.id));
+              const childNodes = nodes.filter((n) => nodeIds.includes(n.id));
               if (childNodes.length > 0) {
                 const minX = Math.min(...childNodes.map((n) => n.x));
                 const minY = Math.min(...childNodes.map((n) => n.y));
@@ -585,7 +610,7 @@ export function ChatPanel({
                 fh = validated.height ?? 600;
               }
             } else {
-              const defaultPos = findFreePosition(state.nodes, state.viewport, validated.width ?? 800, validated.height ?? 600);
+              const defaultPos = findFreePosition(nodes, viewport, validated.width ?? 800, validated.height ?? 600);
               fx = validated.x ?? defaultPos.x;
               fy = validated.y ?? defaultPos.y;
               fw = validated.width ?? 800;
@@ -593,26 +618,25 @@ export function ChatPanel({
             }
 
             const frameId = crypto.randomUUID();
-            dispatch({
-              type: "ADD_NODE",
-              node: {
-                id: frameId,
-                type: "frame",
-                src: "",
-                x: fx,
-                y: fy,
-                width: fw,
-                height: fh,
-                naturalWidth: fw,
-                naturalHeight: fh,
-                zIndex: 0, // frames go behind
-                title,
-              },
-            });
+            const frame: CanvasNode = {
+              id: frameId,
+              type: "frame",
+              src: "",
+              x: fx,
+              y: fy,
+              width: fw,
+              height: fh,
+              naturalWidth: fw,
+              naturalHeight: fh,
+              zIndex: 0,
+              title,
+            };
+            if (!frameByMessage.current.has(messageId)) frameByMessage.current.set(messageId, frameId);
+            change({ type: "ADD_NODE", node: frame });
 
             // Parent the specified nodes to this frame
             if (nodeIds.length > 0) {
-              dispatch({ type: "SET_PARENT_FRAME", nodeIds, frameId });
+              change({ type: "SET_PARENT_FRAME", nodeIds, frameId });
             }
 
             dispatch({
@@ -641,14 +665,14 @@ export function ChatPanel({
 
             if (arrangement === "auto_grid" || arrangement === "auto_tree" || arrangement === "auto_masonry") {
               const mode = arrangement === "auto_tree" ? "tree" : arrangement === "auto_masonry" ? "masonry" : "grid";
-              dispatch({ type: "AUTO_ARRANGE", ids: nodeIds, mode: mode as "grid" | "tree" | "masonry" });
+              change({ type: "AUTO_ARRANGE", ids: nodeIds, mode: mode as "grid" | "tree" | "masonry" });
             } else if (arrangement.startsWith("distribute_")) {
               const axis = arrangement === "distribute_horizontal" ? "horizontal" : "vertical";
-              dispatch({ type: "DISTRIBUTE_NODES", ids: nodeIds, axis });
+              change({ type: "DISTRIBUTE_NODES", ids: nodeIds, axis });
             } else {
               // align_left -> left, align_center -> center, etc.
               const edge = arrangement.replace("align_", "") as "left" | "center" | "right" | "top" | "middle" | "bottom";
-              dispatch({ type: "ALIGN_NODES", ids: nodeIds, edge });
+              change({ type: "ALIGN_NODES", ids: nodeIds, edge });
             }
 
             dispatch({
@@ -666,7 +690,7 @@ export function ChatPanel({
             if (!validation.ok) throw new Error(validation.error);
             const nodeIds = validation.value.node_ids as string[];
             const target = validation.value.target as "small" | "medium" | "large" | "original";
-            dispatch({ type: "NORMALIZE_SIZE", ids: nodeIds, target });
+            change({ type: "NORMALIZE_SIZE", ids: nodeIds, target });
 
             dispatch({
               type: "UPDATE_TOOL_CALL_STATUS",
@@ -693,7 +717,7 @@ export function ChatPanel({
         if (loadingNodeIdToRemove) {
           dispatch({ type: "REMOVE_NODE", id: loadingNodeIdToRemove });
         }
-        const msg = err instanceof Error ? err.message : "Tool execution failed";
+        const msg = extractError(err, "Tool execution failed");
         console.warn("[canvas-agent] tool execution failed", {
           toolCallId: toolCall.id,
           toolName: toolCall.name,
@@ -708,7 +732,7 @@ export function ChatPanel({
         });
       }
     },
-    [apiBaseUrl, selectedModelId, workflows, activeEngine, state.selectedProviderModelId, state.nodes, state.viewport, state.nextZIndex, dispatch, onRegisterGeneration, onLoadingNode, runGeneration, tools]
+    [apiBaseUrl, selectedModelId, workflows, activeEngine, state.selectedProviderModelId, state.chatMessages, dispatch, onRegisterGeneration, onLoadingNode, runGeneration, tools]
   );
 
   // Handle tool call rejection
@@ -731,80 +755,64 @@ export function ChatPanel({
     abortRef.current = null;
   }, []);
 
-  // Non-generation tools that can be auto-executed without user approval
-  const NON_GENERATION_TOOLS = new Set(["delete_nodes", "move_nodes", "add_text_note", "create_frame", "arrange_nodes", "resize_nodes"]);
+  // Leaving the board ends the agent's work: it has nowhere to put the results.
+  // What was said is saved now, because the timer goes with the panel.
+  useEffect(() => () => {
+    handleStop();
+    pendingThreadSave.current?.();
+  }, [handleStop]);
 
-  // Core streaming function — reusable for initial send and agentic loop continuations
-  const streamAgentTurn = useCallback(async (apiMessages: ApiChatMessage[], canvasContext: CanvasNodeSummary[]): Promise<{ hadToolCalls: boolean; assistantMsgId: string }> => {
-    const assistantMsgId = crypto.randomUUID();
-    dispatch({
-      type: "ADD_CHAT_MESSAGE",
-      message: { id: assistantMsgId, role: "assistant", content: "", createdAt: Date.now() },
-    });
-
+  const startWork = useCallback(() => {
     const controller = new AbortController();
     abortRef.current = controller;
+    setStreaming(true);
+    setWaitingForFirstToken(true);
+    return controller;
+  }, []);
+  const endWork = useCallback(() => {
+    abortRef.current = null;
+    setStreaming(false);
+    setWaitingForFirstToken(false);
+  }, []);
+
+  // Core streaming function — reusable for initial send and agentic loop continuations
+  const streamAgentTurn = useCallback(async (apiMessages: ApiChatMessage[], canvasContext: CanvasNodeSummary[], controller: AbortController): Promise<void> => {
+    const assistantMsgId = crypto.randomUUID();
+    liveMessageIds.current.add(assistantMsgId);
+    const createdAt = Date.now();
+    const show = (updates: Partial<ChatMessage>) => dispatch({ type: "UPDATE_CHAT_MESSAGE", id: assistantMsgId, updates });
+    dispatch({
+      type: "ADD_CHAT_MESSAGE",
+      message: { id: assistantMsgId, role: "assistant", content: "", createdAt },
+    });
+
     let accumulatedText = "";
     const toolCalls: ToolCallInfo[] = [];
 
-    try {
-      const request = (messages: ApiChatMessage[]) =>
-        streamCanvasChat(apiBaseUrl, {
-          canvasWorkflowId,
-          messages,
-          canvasContext,
-          pinnedModelIds: state.pinnedModelIds.length > 0 ? state.pinnedModelIds : undefined,
-          pinnedWorkflowIds: state.pinnedWorkflowIds.length > 0 ? state.pinnedWorkflowIds : undefined,
-          providerModelId: activeEngine !== "comfyui" && state.selectedProviderModelId ? state.selectedProviderModelId : undefined,
-        });
-      let response = await request(apiMessages);
-
-      // A model that cannot read images rejects the request outright. Carry
-      // on without them rather than failing the turn, and say so.
-      if (!response.ok && hasImages(apiMessages)) {
-        turnImagesRef.current = [];
-        dispatch({
-          type: "ADD_CHAT_MESSAGE",
-          message: {
-            id: crypto.randomUUID(),
-            role: "system",
-            content: "The agent's model could not read the attached images, so it continued without seeing them. Choose a vision-capable agent model in Settings to let it look at your canvas.",
-            createdAt: Date.now(),
-          },
-        });
-        response = await request(stripImages(apiMessages));
-      }
-
-      if (!response.ok) {
-        const errText = await response.text();
-        dispatch({
-          type: "UPDATE_CHAT_MESSAGE",
-          id: assistantMsgId,
-          updates: { content: `Error: ${errText}` },
-        });
-        return { hadToolCalls: false, assistantMsgId };
-      }
-
+    /** Ask once and show the reply as it arrives. Returns the provider's error, if any. */
+    const ask = async (messages: ApiChatMessage[]): Promise<string | null> => {
+      if (controller.signal.aborted) return null;
+      const response = await streamCanvasChat(apiBaseUrl, {
+        canvasWorkflowId,
+        messages,
+        canvasContext,
+        pinnedModelIds: state.pinnedModelIds.length > 0 ? state.pinnedModelIds : undefined,
+        pinnedWorkflowIds: state.pinnedWorkflowIds.length > 0 ? state.pinnedWorkflowIds : undefined,
+        providerModelId: activeEngine !== "comfyui" && state.selectedProviderModelId ? state.selectedProviderModelId : undefined,
+      });
+      if (!response.ok) return response.text();
       const reader = response.body?.getReader();
-      if (!reader) {
-        dispatch({
-          type: "UPDATE_CHAT_MESSAGE",
-          id: assistantMsgId,
-          updates: { content: "Error: No response stream" },
-        });
-        return { hadToolCalls: false, assistantMsgId };
-      }
+      if (!reader) return "No response stream";
 
       const decoder = new TextDecoder();
       let buffer = "";
       let receivedDone = false;
-      let stopped = false;
+      let error: string | null = null;
 
       try {
         streamReaderRef.current = reader;
         while (true) {
           if (controller.signal.aborted) {
-            stopped = true;
             void reader.cancel();
             break;
           }
@@ -829,11 +837,7 @@ export function ChatPanel({
               if (data.content) {
                 accumulatedText += data.content;
                 setWaitingForFirstToken(false);
-                dispatch({
-                  type: "UPDATE_CHAT_MESSAGE",
-                  id: assistantMsgId,
-                  updates: { content: accumulatedText },
-                });
+                show({ content: accumulatedText });
               }
 
               if (data.tool_call) {
@@ -844,18 +848,13 @@ export function ChatPanel({
                   args = JSON.parse(data.tool_call.function.arguments);
                 } catch { /* malformed args */ }
 
-                const tcInfo: ToolCallInfo = {
+                toolCalls.push({
                   id: data.tool_call.id,
                   name: data.tool_call.function.name,
                   arguments: args,
                   status: "pending",
-                };
-                toolCalls.push(tcInfo);
-                dispatch({
-                  type: "UPDATE_CHAT_MESSAGE",
-                  id: assistantMsgId,
-                  updates: { toolCalls: [...toolCalls] },
                 });
+                show({ toolCalls: [...toolCalls] });
               }
 
               if (data.finish_reason) {
@@ -863,12 +862,7 @@ export function ChatPanel({
               }
 
               if (data.message) {
-                accumulatedText += `\n\nError: ${data.message}`;
-                dispatch({
-                  type: "UPDATE_CHAT_MESSAGE",
-                  id: assistantMsgId,
-                  updates: { content: accumulatedText },
-                });
+                error = String(data.message);
               }
             } catch {
               // skip unparseable
@@ -880,30 +874,56 @@ export function ChatPanel({
         reader.releaseLock();
       }
 
-      if (stopped || controller.signal.aborted) {
-        dispatch({
-          type: "UPDATE_CHAT_MESSAGE",
-          id: assistantMsgId,
-          updates: { content: stoppedAssistantContent(accumulatedText) },
-        });
-        return { hadToolCalls: false, assistantMsgId };
+      // Detect incomplete stream
+      if (!error && !receivedDone && !controller.signal.aborted && accumulatedText.length > 0) {
+        accumulatedText += "\n\n_[Response may be incomplete — connection was interrupted]_";
+        show({ content: accumulatedText });
+      }
+      return error;
+    };
+
+    try {
+      let error = await ask(apiMessages);
+
+      // A model that cannot read images rejects the request outright. Carry
+      // on without them rather than failing the turn, and say so.
+      if (error && !accumulatedText && toolCalls.length === 0 && hasImages(apiMessages)) {
+        error = await ask(stripImages(apiMessages));
+        if (!error && !controller.signal.aborted) {
+          turnImagesRef.current = [];
+          // The notice goes above the reply, which has to stay last to be followed up.
+          dispatch({ type: "REMOVE_CHAT_MESSAGE", id: assistantMsgId });
+          dispatch({
+            type: "ADD_CHAT_MESSAGE",
+            message: {
+              id: crypto.randomUUID(),
+              role: "system",
+              content: "The agent's model could not read the attached images, so it continued without seeing them. Choose a vision-capable agent model in Settings to let it look at your canvas.",
+              createdAt,
+            },
+          });
+          dispatch({
+            type: "ADD_CHAT_MESSAGE",
+            message: { id: assistantMsgId, role: "assistant", content: accumulatedText, toolCalls: [...toolCalls], createdAt },
+          });
+        }
       }
 
-      // Detect incomplete stream
-      if (!receivedDone && !controller.signal.aborted && accumulatedText.length > 0) {
-        accumulatedText += "\n\n_[Response may be incomplete — connection was interrupted]_";
-        dispatch({
-          type: "UPDATE_CHAT_MESSAGE",
-          id: assistantMsgId,
-          updates: { content: accumulatedText },
-        });
+      if (controller.signal.aborted) {
+        show({ content: stoppedAssistantContent(accumulatedText) });
+        return;
+      }
+
+      if (error) {
+        // A message that starts with "Error:" offers a retry.
+        show({ content: accumulatedText ? `${accumulatedText}\n\nError: ${error}` : `Error: ${error}` });
       }
 
       // Auto-execute non-generation tools immediately (they're undoable)
       // For generate_image, respect auto-accept toggle
       if (toolCalls.length > 0) {
-        const nonGenPending = toolCalls.filter((tc) => tc.status === "pending" && NON_GENERATION_TOOLS.has(tc.name));
-        const genPending = toolCalls.filter((tc) => tc.status === "pending" && !NON_GENERATION_TOOLS.has(tc.name));
+        const nonGenPending = toolCalls.filter((tc) => !GENERATION_TOOL_NAMES.has(tc.name));
+        const genPending = toolCalls.filter((tc) => GENERATION_TOOL_NAMES.has(tc.name));
 
         // Auto-execute non-generation tools
         for (const tc of nonGenPending) {
@@ -914,7 +934,7 @@ export function ChatPanel({
         if (autoAcceptRef.current && genPending.length > 0) {
           const firstAR = genPending[0]?.arguments?.aspect_ratio as string | undefined;
           const { width: batchW, height: batchH } = dimensionsFromAspectRatio(firstAR);
-          const positions = findFreePositionsForBatch(state.nodes, state.viewport, genPending.length, batchW, batchH);
+          const positions = findFreePositionsForBatch(boardRef.current.nodes, boardRef.current.viewport, genPending.length, batchW, batchH);
           // Plain generations get positions worked out together, so they can
           // start at once. Tools that build on existing nodes plan their own
           // placement and run one at a time so they see each other's results.
@@ -929,24 +949,9 @@ export function ChatPanel({
         }
       }
     } catch (err) {
-      if (controller.signal.aborted) {
-        dispatch({
-          type: "UPDATE_CHAT_MESSAGE",
-          id: assistantMsgId,
-          updates: { content: stoppedAssistantContent(accumulatedText) },
-        });
-      } else {
-        const msg = err instanceof Error ? err.message : "Chat error";
-        dispatch({
-          type: "UPDATE_CHAT_MESSAGE",
-          id: assistantMsgId,
-          updates: { content: `Error: ${msg}` },
-        });
-      }
+      show({ content: controller.signal.aborted ? stoppedAssistantContent(accumulatedText) : `Error: ${extractError(err, "Chat error")}` });
     }
-
-    return { hadToolCalls: toolCalls.length > 0, assistantMsgId };
-  }, [apiBaseUrl, canvasWorkflowId, dispatch, handleApproveToolCall, state.nodes, state.viewport, state.pinnedModelIds, state.pinnedWorkflowIds, activeEngine, state.selectedProviderModelId]);
+  }, [apiBaseUrl, canvasWorkflowId, dispatch, handleApproveToolCall, state.pinnedModelIds, state.pinnedWorkflowIds, activeEngine, state.selectedProviderModelId]);
 
   // Auto-parent generated image nodes to frames from the same agent turn
   useEffect(() => {
@@ -978,6 +983,7 @@ export function ChatPanel({
     const lastMsg = msgs[msgs.length - 1];
     if (lastMsg.role !== "assistant") return;
     if (!lastMsg.toolCalls || lastMsg.toolCalls.length === 0) return;
+    if (!liveMessageIds.current.has(lastMsg.id)) return;
 
     // Check if all tool calls are resolved (completed, failed, or rejected)
     const allResolved = lastMsg.toolCalls.every(
@@ -1013,26 +1019,20 @@ export function ChatPanel({
     // Trigger follow-up turn
     loopIterationRef.current++;
     setLoopStep(loopIterationRef.current);
-    setStreaming(true);
-    setWaitingForFirstToken(true);
+    const controller = startWork();
 
     const apiMessages = attachImages(buildApiMessages(), turnImagesRef.current);
     const canvasContext = buildCanvasContext();
 
-    void streamAgentTurn(apiMessages, canvasContext).then(() => {
-      abortRef.current = null;
-      setStreaming(false);
-      setWaitingForFirstToken(false);
-    });
-  }, [state.chatMessages, streaming, buildApiMessages, buildCanvasContext, streamAgentTurn, dispatch]);
+    void streamAgentTurn(apiMessages, canvasContext, controller).then(endWork);
+  }, [state.chatMessages, streaming, buildApiMessages, buildCanvasContext, streamAgentTurn, startWork, endWork, dispatch]);
 
   const sendText = useCallback(async (raw: string) => {
     const text = raw.trim();
     if (!text || streaming) return;
 
     setInputText("");
-    setStreaming(true);
-    setWaitingForFirstToken(true);
+    const controller = startWork();
     loopIterationRef.current = 0;
     setLoopStep(0);
     maxStepsNotifiedRef.current = false;
@@ -1067,12 +1067,9 @@ export function ChatPanel({
     history.push({ role: "user", content: text });
     const apiMessages = attachImages(history, turnImagesRef.current);
 
-    await streamAgentTurn(apiMessages, buildCanvasContext());
-
-    abortRef.current = null;
-    setStreaming(false);
-    setWaitingForFirstToken(false);
-  }, [streaming, dispatch, buildApiMessages, buildCanvasContext, streamAgentTurn, seeImages, visionNodes, apiBaseUrl]);
+    await streamAgentTurn(apiMessages, buildCanvasContext(), controller);
+    endWork();
+  }, [streaming, dispatch, buildApiMessages, buildCanvasContext, streamAgentTurn, startWork, endWork, seeImages, visionNodes, apiBaseUrl]);
 
   const handleSend = useCallback(() => {
     void sendText(inputText);
@@ -1089,22 +1086,18 @@ export function ChatPanel({
     if (!remaining.some((m) => m.role === "user")) return;
 
     dispatch({ type: "REMOVE_CHAT_MESSAGE", id: errorMsgId });
-    setStreaming(true);
-    setWaitingForFirstToken(true);
+    const controller = startWork();
     loopIterationRef.current = 0;
     setLoopStep(0);
     maxStepsNotifiedRef.current = false;
     stickToBottomRef.current = true;
 
-    void streamAgentTurn(buildApiMessages(remaining), buildCanvasContext()).then(() => {
-      abortRef.current = null;
-      setStreaming(false);
-      setWaitingForFirstToken(false);
-    });
-  }, [state.chatMessages, streaming, dispatch, buildApiMessages, buildCanvasContext, streamAgentTurn]);
+    void streamAgentTurn(attachImages(buildApiMessages(remaining), turnImagesRef.current), buildCanvasContext(), controller).then(endWork);
+  }, [state.chatMessages, streaming, dispatch, buildApiMessages, buildCanvasContext, streamAgentTurn, startWork, endWork]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+    // While an input method is open, Enter confirms its text.
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       void handleSend();
     }
@@ -1295,14 +1288,16 @@ export function ChatPanel({
             {threads.map((t) => (
               <button
                 key={t.id}
+                disabled={streaming}
                 onClick={async () => {
+                  pendingThreadSave.current?.();
                   const thread = await tauri.getChatThread(t.id);
                   if (thread) {
                     dispatch({ type: "LOAD_THREAD", threadId: thread.id, messages: thread.messages as any });
                     setThreadListOpen(false);
                   }
                 }}
-                className={`flex w-full items-start gap-2 px-4 py-2 text-left transition-colors hover:bg-zinc-50 dark:hover:bg-zinc-800 ${state.activeThreadId === t.id ? "bg-zinc-100 dark:bg-zinc-800" : ""}`}
+                className={`flex w-full items-start gap-2 px-4 py-2 text-left transition-colors hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-zinc-800 ${state.activeThreadId === t.id ? "bg-zinc-100 dark:bg-zinc-800" : ""}`}
               >
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-xs font-medium text-zinc-800 dark:text-zinc-200">{t.title}</div>
@@ -1473,6 +1468,7 @@ export function ChatPanel({
         cancelLabel="Cancel"
         isDestructive={false}
         onConfirm={() => {
+          pendingThreadSave.current?.();
           dispatch({ type: "CLEAR_CHAT" });
           setThreadListOpen(false);
           setConfirmNewThread(false);

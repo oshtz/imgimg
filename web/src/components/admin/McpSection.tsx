@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { extractError } from "../../utils/extractError";
 import { getMcpStatus, regenerateMcpToken, setMcpEnabled, type McpStatus } from "../../tauri-api";
 import { maskToken, mcpClientConfig, parsePort } from "../../lib/mcpConnect";
 import { copyToClipboard } from "../../utils/clipboard";
@@ -28,7 +29,7 @@ export function McpSection() {
         setPortInput(String(next.port));
       })
       .catch((error) => {
-        if (!cancelled) setLoadError(error instanceof Error ? error.message : String(error));
+        if (!cancelled) setLoadError(extractError(error, "Could not reach the MCP server settings."));
       });
     return () => {
       cancelled = true;
@@ -43,7 +44,7 @@ export function McpSection() {
       setStatus(next);
       setPortInput(String(next.port));
     } catch (error) {
-      setLoadError(error instanceof Error ? error.message : String(error));
+      setLoadError(extractError(error, "Could not reach the MCP server settings."));
     } finally {
       setBusy(false);
     }

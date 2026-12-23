@@ -5,6 +5,7 @@
  */
 
 import * as tauri from "./tauri-api";
+import { extractError } from "./utils/extractError";
 import type { ApiBaseUrl, WorkflowsResponse, WorkflowSummary, WorkflowFolder, WorkflowOrderItem, ModelsResponse, AdminSettingsSummary } from "./api";
 import type { Asset, CurrentUser, Generation, Model } from "./types";
 
@@ -573,7 +574,7 @@ export async function streamCanvasChat(
         pinnedWorkflowIds: body.pinnedWorkflowIds,
         providerModelId: body.providerModelId,
       }).catch((err) => {
-        const sseData = JSON.stringify({ message: String(err) });
+        const sseData = JSON.stringify({ message: extractError(err, "The agent could not be reached.") });
         if (closed) return;
         controller.enqueue(encoder.encode(`data:${sseData}\n\n`));
         closeStream(controller);

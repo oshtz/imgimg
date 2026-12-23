@@ -1133,6 +1133,20 @@ describe("undoableCanvasReducer", () => {
       expect(afterUndo.present.selectedNodeIds.size).toBe(0);
       expect(afterUndo.present.editMode).toBe("select");
     });
+
+    it("leaves the conversation and agent choices alone, and so does redo", () => {
+      const chat = { chatMessages: [makeMessage()], activeThreadId: "t1", activeEngine: "fal", selectedProviderModelId: "m" };
+      let state = undoableCanvasReducer(initialUndoableState, { type: "ADD_NODE", node: makeNode() });
+      state = { ...state, present: { ...state.present, ...chat } };
+      state = undoableCanvasReducer(state, { type: "UNDO" });
+      expect(state.present.nodes).toHaveLength(0);
+      expect(state.present).toMatchObject(chat);
+      const later = [...chat.chatMessages, makeMessage()];
+      state = { ...state, present: { ...state.present, chatMessages: later } };
+      state = undoableCanvasReducer(state, { type: "REDO" });
+      expect(state.present.nodes).toHaveLength(1);
+      expect(state.present.chatMessages).toBe(later);
+    });
   });
 
   describe("REDO", () => {
