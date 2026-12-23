@@ -207,6 +207,9 @@ export async function postJson(connection, message, timeoutMs = 660_000) {
           "content-length": Buffer.byteLength(body),
         },
         timeout: timeoutMs,
+        // A new connection each time. A kept one may have been closed by the app,
+        // and the request then fails with ECONNRESET.
+        agent: false,
       },
       (response) => {
         const chunks = [];

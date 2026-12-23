@@ -16,6 +16,10 @@ This release fixes problems on the canvas and in the prompt bar. Two of them cou
 - In workflows that accept both images and audio, changing the images no longer removes or replaces the audio.
 - The preset menu closes when you leave the prompt.
 
+## Command line
+
+- `imgimg` commands no longer fail at random with "read ECONNRESET" when they send several requests in a row.
+
 ## Upgrading
 
 - Your library does not change if you are coming from v0.5.0 or v0.5.1. From older versions, the first launch upgrades the database to schema v7 after backing it up.
