@@ -50,7 +50,7 @@ async function openCanvas(nodes: CanvasNode[], props: Partial<Props> = {}) {
     fireEvent.mouseUp(surface(), at(to));
   };
   const resizing = () => stage.findOne<Konva.Transformer>("Transformer")?.nodes();
-  return { board, surface, drawn, fire, sweep, resizing };
+  return { board, stage, surface, drawn, fire, sweep, resizing };
 }
 
 describe("InfiniteCanvas", () => {
@@ -98,6 +98,30 @@ describe("InfiniteCanvas", () => {
     expect(resizing()).toEqual([]);
     board.dispatch({ type: "SET_VIEWPORT", viewport: { x: 0, y: 0, scale: 1 } });
     expect(resizing()).toEqual([drawn("a")]);
+  });
+
+  it.each(["before", "after"])("resizes a note by its corner, with its last size drawn %s the release", async (drawn) => {
+    const { board, stage, fire } = await openCanvas([boardNode("a", { type: "text", width: 200, height: 200 }), boardNode("b", { x: 400 })]);
+    fire("b", "click");
+    fire("a", "click");
+    const transformer = stage.findOne<Konva.Transformer>("Transformer")!;
+    const corner = transformer.findOne<Konva.Rect>(".bottom-right")!;
+    const mouse = (type: string, at: number) => window.dispatchEvent(new MouseEvent(type, { clientX: at, clientY: at }));
+    const press = new MouseEvent("mousedown", { clientX: 200, clientY: 200 });
+    stage.setPointersPositions(press);
+    act(() => { corner.fire("mousedown", { evt: press }, true); });
+    act(() => { mouse("mousemove", 230); });
+    act(() => { mouse("mousemove", 260); });
+    if (drawn === "before") {
+      act(() => { mouse("mousemove", 300); });
+      act(() => { mouse("mouseup", 300); });
+    } else {
+      act(() => { mouse("mousemove", 300); mouse("mouseup", 300); });
+    }
+    const { width, height } = board.node("a")!;
+    expect(width).toBeGreaterThan(280);
+    expect(height).toBeCloseTo(width);
+    expect(Math.abs(transformer.width() - width)).toBeLessThan(3); // The selection border.
   });
 
   it("selects what a dragged box touches", async () => {

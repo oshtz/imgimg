@@ -47,7 +47,11 @@ function SelectionTransformer({ transformerRef, groupRefs, selectedIds, lockedId
     }
     // Setting the same groups again would interrupt a resize in progress.
     const attached = transformer.nodes();
-    if (attached.length === groups.length && groups.every((group, index) => attached[index] === group)) return;
+    if (attached.length === groups.length && groups.every((group, index) => attached[index] === group)) {
+      // A note takes its new size after the handles last moved: catch up.
+      if (!transformer.isTransforming()) transformer.forceUpdate();
+      return;
+    }
     transformer.nodes(groups);
     transformer.getLayer()?.batchDraw();
   }, [transformerRef, groupRefs, selectedIds, lockedIds, visibleNodes]);
@@ -199,6 +203,9 @@ export function InfiniteCanvas({ width, height, apiBaseUrl, locked = false, onCo
     for (const group of nodes) {
       const scaleX = group.scaleX();
       const scaleY = group.scaleY();
+      // Notes and frames took their size during the drag. The one in state may
+      // not be drawn yet, so do not write an older one over it.
+      if (scaleX === 1 && scaleY === 1) continue;
       const nodeId = [...groupRefs.current.entries()].find(([, g]) => g === group)?.[0];
       if (!nodeId) continue;
       const canvasNode = state.nodes.find((n) => n.id === nodeId);
@@ -216,6 +223,8 @@ export function InfiniteCanvas({ width, height, apiBaseUrl, locked = false, onCo
         },
       });
     }
+    // During a drag the handles are placed before the node's new size is drawn.
+    tr.forceUpdate();
   }, [state.nodes, dispatch]);
 
   // ─── Render ─────────────────────────────────────────────────────────────
